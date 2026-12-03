@@ -3,13 +3,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use chrono::{Duration, SecondsFormat, Utc};
+use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use vektoris_core::chain::ChainConfig;
 use vektoris_core::cli::PtyControl;
 use vektoris_core::credentials::{CredentialStatus, CredentialStore, ResilientCredentialStore};
-use vektoris_core::demo::create_demo_workspace;
 use vektoris_core::patch::{PatchRecord, PatchStore};
 use vektoris_core::worktree::{capture_diff, discover_repo, ShadowWorktree};
 
@@ -106,7 +105,6 @@ pub struct WorkspaceView {
     pub root: String,
     pub branch: String,
     pub worktree_path: String,
-    pub is_demo: bool,
     pub task: TaskView,
 }
 
@@ -123,6 +121,7 @@ pub struct BootstrapPayload {
     pub credentials: Vec<CredentialStatus>,
     pub patches: Vec<PatchRecord>,
     pub timeline: Vec<TimelineEntry>,
+    pub recent_workspaces: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -131,18 +130,16 @@ pub struct WorkspaceState {
     pub root: PathBuf,
     pub branch: String,
     pub shadow: Option<ShadowWorktree>,
-    pub is_demo: bool,
     pub task: TaskView,
 }
 
 impl WorkspaceState {
-    fn empty(data_dir: &Path) -> Self {
+    fn empty() -> Self {
         Self {
-            name: "Review workspace".to_string(),
-            root: data_dir.to_path_buf(),
-            branch: "main".to_string(),
+            name: "No workspace".to_string(),
+            root: PathBuf::new(),
+            branch: "—".to_string(),
             shadow: None,
-            is_demo: true,
             task: TaskView::idle(),
         }
     }
@@ -157,7 +154,6 @@ impl WorkspaceState {
                 .as_ref()
                 .map(|shadow| shadow.path.to_string_lossy().to_string())
                 .unwrap_or_default(),
-            is_demo: self.is_demo,
             task: self.task.clone(),
         }
     }
@@ -171,6 +167,7 @@ pub struct Inner {
     pub credentials: Arc<dyn CredentialStore>,
     pub processes: Mutex<HashMap<String, PtyControl>>,
     pub timeline: Mutex<Vec<TimelineEntry>>,
+    pub recent_workspaces: Mutex<Vec<String>>,
     pub session_id: String,
     pub bridge: Arc<BridgeHub>,
 }
@@ -189,12 +186,13 @@ impl AppState {
 
         let inner = Inner {
             chain: Mutex::new(load_chain(&data_dir)),
-            workspace: Mutex::new(WorkspaceState::empty(&data_dir)),
+            workspace: Mutex::new(WorkspaceState::empty()),
             patches: Mutex::new(PatchStore::new()),
             credentials: Arc::new(ResilientCredentialStore::new()),
             processes: Mutex::new(HashMap::new()),
             timeline: Mutex::new(Vec::new()),
-            session_id: format!("0042-{}", &Uuid::new_v4().to_string()[..8]),
+            recent_workspaces: Mutex::new(load_recent_workspaces(&data_dir)),
+            session_id: format!("session-{}", &Uuid::new_v4().to_string()[..8]),
             data_dir,
             bridge: Arc::new(BridgeHub::new()),
         };
@@ -204,85 +202,19 @@ impl AppState {
         }
     }
 
-    pub fn ensure_demo(&self) -> Result<BootstrapPayload, String> {
-        let demo =
-            create_demo_workspace(&self.inner.data_dir).map_err(|error| error.to_string())?;
-        let shadow = ShadowWorktree::attach(&demo.root, &demo.shadow_path).ok();
-        let repo = discover_repo(&demo.root).map_err(|error| error.to_string())?;
-
-        let mut patches = self.lock_patches()?;
-        *patches = PatchStore::new();
-        let ids = patches
-            .stage_unified_diff(&demo.diff, "Qwen3 Coder", Some("openrouter"), Some("0042"))
-            .map_err(|error| error.to_string())?;
-
-        let mut workspace = self.lock_workspace()?;
-        workspace.name = "at-mail".to_string();
-        workspace.root = demo.root.clone();
-        workspace.branch = repo.branch;
-        workspace.shadow = shadow;
-        workspace.is_demo = true;
-        workspace.task = TaskView {
-            id: "0042".to_string(),
-            goal: "Refactoring auth retry logic...".to_string(),
-            status: "waiting_for_permission".to_string(),
-            provider_id: Some("openrouter".to_string()),
-            provider_name: Some("OpenRouter".to_string()),
-            model: Some("Qwen3 Coder".to_string()),
-            context_used: 42_128,
-            context_limit: 128_000,
-            started_at: (Utc::now() - Duration::minutes(3))
-                .to_rfc3339_opts(SecondsFormat::Millis, true),
-        };
-        drop(workspace);
-        drop(patches);
-
-        let mut timeline = self.lock_timeline()?;
-        timeline.clear();
-        let base = Utc::now() - Duration::minutes(4);
-        timeline.push(
-            TimelineEntry::new("0042", "status", "Auth retry refactor queued")
-                .with_provider("openrouter")
-                .at(base),
-        );
-        timeline.push(
-            TimelineEntry::new("0042", "handoff", "Gemini 2.5 Flash quota reached")
-                .with_provider("google-ai-studio")
-                .with_metadata(serde_json::json!({
-                    "fromProviderId": "google-ai-studio",
-                    "toProviderId": "openrouter",
-                    "reason": "quota_exhausted"
-                }))
-                .at(base + Duration::seconds(72)),
-        );
-        timeline.push(
-            TimelineEntry::new(
-                "0042",
-                "system",
-                "Resumed on OpenRouter — 100% context retained",
-            )
-            .with_provider("openrouter")
-            .at(base + Duration::seconds(75)),
-        );
-        timeline.push(
-            TimelineEntry::new(
-                "0042",
-                "patch",
-                format!("{ids_len} mutations staged", ids_len = ids.len()),
-            )
-            .with_metadata(serde_json::json!({ "patchCount": ids.len() }))
-            .at(base + Duration::seconds(78)),
-        );
-        drop(timeline);
-
-        self.bootstrap()
-    }
-
     pub fn open_workspace(&self, path: &str) -> Result<BootstrapPayload, String> {
         let root = PathBuf::from(path);
-        let repo = discover_repo(&root).map_err(|error| error.to_string())?;
+        if !root.is_dir() {
+            return Err(format!(
+                "workspace folder does not exist: {}",
+                root.display()
+            ));
+        }
+        let repo = discover_repo(&root).ok();
         let name = repo
-            .root
+            .as_ref()
+            .map(|info| &info.root)
+            .unwrap_or(&root)
             .file_name()
             .and_then(|value| value.to_str())
             .unwrap_or("workspace")
@@ -301,7 +233,10 @@ impl AppState {
         if shadow_path.exists() {
             let _ = fs::remove_dir_all(&shadow_path);
         }
-        let shadow = ShadowWorktree::create(&repo.root, &shadow_path, None)
+        let shadow = repo
+            .as_ref()
+            .map(|info| ShadowWorktree::create(&info.root, &shadow_path, None))
+            .transpose()
             .map_err(|error| error.to_string())?;
 
         {
@@ -311,12 +246,28 @@ impl AppState {
 
         let mut workspace = self.lock_workspace()?;
         workspace.name = name;
-        workspace.root = repo.root;
-        workspace.branch = repo.branch;
-        workspace.shadow = Some(shadow);
-        workspace.is_demo = false;
+        workspace.root = repo.as_ref().map(|info| info.root.clone()).unwrap_or(root);
+        workspace.branch = repo
+            .as_ref()
+            .map(|info| info.branch.clone())
+            .unwrap_or_else(|| "NO GIT".to_string());
+        workspace.shadow = shadow;
         workspace.task = TaskView::idle();
         drop(workspace);
+
+        let mut recent = self
+            .inner
+            .recent_workspaces
+            .lock()
+            .map_err(|error| error.to_string())?;
+        recent.retain(|item| item != &path.to_string_lossy());
+        recent.insert(0, path.to_string_lossy().to_string());
+        recent.truncate(10);
+        let recent_path = self.inner.data_dir.join("recent-workspaces.json");
+        let recent_json =
+            serde_json::to_string_pretty(&*recent).map_err(|error| error.to_string())?;
+        fs::write(recent_path, format!("{recent_json}\n")).map_err(|error| error.to_string())?;
+        drop(recent);
 
         let mut timeline = self.lock_timeline()?;
         timeline.clear();
@@ -331,6 +282,12 @@ impl AppState {
         let chain = self.lock_chain()?.clone();
         let patches = self.lock_patches()?.list().to_vec();
         let timeline = self.lock_timeline()?.clone();
+        let recent_workspaces = self
+            .inner
+            .recent_workspaces
+            .lock()
+            .map_err(|error| error.to_string())?
+            .clone();
         let providers = catalog().providers.clone();
         let default_chain = catalog().default_chain.clone();
         let free_cloud_ids = catalog().free_cloud_ids.clone();
@@ -356,6 +313,7 @@ impl AppState {
             credentials,
             patches,
             timeline,
+            recent_workspaces,
         })
     }
 
@@ -430,4 +388,11 @@ fn load_chain(data_dir: &Path) -> ChainConfig {
     let mut chain = ChainConfig::default_chain();
     chain.merge_missing(&catalog().default_chain);
     chain
+}
+
+fn load_recent_workspaces(data_dir: &Path) -> Vec<String> {
+    fs::read_to_string(data_dir.join("recent-workspaces.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
 }

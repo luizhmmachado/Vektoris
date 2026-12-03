@@ -11,6 +11,7 @@ pub fn run() {
     let bridge = state.inner.bridge.clone();
     let bridge_state = state.clone();
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(state)
         .setup(move |app| {
             let bridge = bridge.clone();
@@ -23,7 +24,6 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap,
-            commands::reset_demo,
             commands::open_workspace,
             commands::list_patches,
             commands::decide_hunk,

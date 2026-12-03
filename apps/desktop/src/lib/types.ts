@@ -116,7 +116,6 @@ export interface WorkspaceView {
   root: string;
   branch: string;
   worktreePath: string;
-  isDemo: boolean;
   task: TaskView;
 }
 
@@ -148,6 +147,7 @@ export interface BootstrapPayload {
   credentials: CredentialStatus[];
   patches: PatchRecord[];
   timeline: TimelineEntry[];
+  recentWorkspaces: string[];
 }
 
 export interface ApplyOutcome {

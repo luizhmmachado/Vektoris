@@ -4,8 +4,7 @@ import type { WorkspaceView } from '../lib/types';
 interface MastheadProps {
   workspace: WorkspaceView;
   stats: PatchStats;
-  demoMode: boolean;
-  onResetDemo: () => void;
+  onOpenWorkspace: () => void;
 }
 
 function statusLabel(status: string): string {
@@ -23,16 +22,15 @@ function statusLabel(status: string): string {
   }
 }
 
-export function Masthead({ workspace, stats, demoMode, onResetDemo }: MastheadProps) {
+export function Masthead({ workspace, stats, onOpenWorkspace }: MastheadProps) {
   return (
     <section className="masthead">
       <div className="masthead-main">
         <div className="eyebrow">
           <span className="mono">VEKTORIS / LOCAL WORKSPACE</span>
-          {demoMode ? <span className="badge badge-amber mono">DEMO</span> : null}
         </div>
         <div className="masthead-row">
-          <h1>{workspace.name === 'at-mail' ? 'Review workspace' : workspace.name}</h1>
+          <h1>{workspace.name}</h1>
           <div className="masthead-meta mono">
             <span className="muted">
               {stats.pending} pending · {stats.approved} approved
@@ -65,13 +63,12 @@ export function Masthead({ workspace, stats, demoMode, onResetDemo }: MastheadPr
               : 'Manual approval · local shadow tree'}
           </span>
         </div>
-        {demoMode ? (
-          <button type="button" className="ghost-button" onClick={onResetDemo}>
-            Reset demo
+        <div className="masthead-actions">
+          <button type="button" className="ghost-button" onClick={onOpenWorkspace}>
+            Open workspace
           </button>
-        ) : (
-          <span className="mono muted">{workspace.branch} @ shadow</span>
-        )}
+          <span className="mono muted">{workspace.branch}{workspace.worktreePath ? ' @ shadow' : ''}</span>
+        </div>
       </div>
     </section>
   );

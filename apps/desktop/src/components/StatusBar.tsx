@@ -3,7 +3,6 @@ interface StatusBarProps {
   branch: string;
   sessionId: string;
   storage: string;
-  demoMode: boolean;
 }
 
 export function StatusBar({
@@ -11,7 +10,6 @@ export function StatusBar({
   branch,
   sessionId,
   storage,
-  demoMode,
 }: StatusBarProps) {
   return (
     <footer className="status-bar mono">
@@ -21,7 +19,6 @@ export function StatusBar({
         </span>
         <span className="muted">{branch}</span>
         <span className="muted">UTF-8 / TypeScript</span>
-        {demoMode ? <span className="accent-amber">DEMO DATA</span> : null}
       </div>
       <div className="status-right">
         <span className="muted">Session {sessionId}</span>

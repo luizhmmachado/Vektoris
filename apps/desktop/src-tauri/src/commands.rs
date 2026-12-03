@@ -69,27 +69,7 @@ fn push_timeline(state: &AppState, entry: TimelineEntry) {
 
 #[tauri::command]
 pub fn bootstrap(state: State<'_, AppState>) -> Result<BootstrapPayload, String> {
-    let needs_seed = {
-        let workspace = state.lock_workspace()?;
-        workspace.is_demo && workspace.shadow.is_none()
-    };
-    if needs_seed {
-        return state.ensure_demo();
-    }
     state.bootstrap()
-}
-
-#[tauri::command(rename_all = "camelCase")]
-pub fn reset_demo(app: AppHandle, state: State<'_, AppState>) -> Result<BootstrapPayload, String> {
-    let payload = state.ensure_demo()?;
-    emit_patches(&app, &state);
-    emit_status(&app, &state);
-    if let Ok(timeline) = state.lock_timeline() {
-        if let Some(entry) = timeline.last() {
-            emit_timeline(&app, entry);
-        }
-    }
-    Ok(payload)
 }
 
 #[tauri::command(rename_all = "camelCase")]

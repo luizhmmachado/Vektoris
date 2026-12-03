@@ -281,8 +281,7 @@ export interface StageMetadata {
 
 /**
  * Turns a raw diff into reviewable patch records. This mirrors the Rust
- * `PatchStore::stage_unified_diff` so browser demo mode behaves exactly like the
- * desktop shell.
+ * `PatchStore::stage_unified_diff` so browser and desktop parsing stay aligned.
  */
 export function stageDiff(
   text: string,

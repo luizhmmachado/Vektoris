@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { open } from '@tauri-apps/plugin-dialog';
 import { AgentTelemetry } from './components/AgentTelemetry';
 import { CommandBar } from './components/CommandBar';
 import { DiffReview } from './components/DiffReview';
@@ -11,7 +12,6 @@ import { TerminalDrawer } from './components/TerminalDrawer';
 import { UtilityBar } from './components/UtilityBar';
 import {
   api,
-  initialChain,
   isTauri,
   onAgentOutput,
   onBridgePrompt,
@@ -22,8 +22,6 @@ import {
 } from './lib/api';
 import { findPatch, nextPatchId, selectedHunkIds, summarizePatches } from './lib/review';
 import type { BootstrapPayload, BridgeStatus, HunkDecision, ToastEvent } from './lib/types';
-
-const CLI_PROVIDERS = new Set(['opencode-cli', 'codex-cli']);
 
 export function App() {
   const [payload, setPayload] = useState<BootstrapPayload | null>(null);
@@ -131,7 +129,7 @@ export function App() {
   const selectedIndex = patch ? patches.findIndex((item) => item.id === patch.id) : 0;
 
   const credentials = payload?.credentials ?? [];
-  const chain = payload?.chain ?? initialChain();
+  const chain = payload?.chain ?? { entries: [] };
   const storage = credentials[0]?.storage ?? 'memory';
 
   const runAction = useCallback(
@@ -228,9 +226,6 @@ export function App() {
       setTerminalOutput('');
       setTerminalOpen(true);
       setRunning(isTauri());
-      if (!isTauri()) {
-        setToast({ kind: 'info', message: 'Demo mode: OAuth flow is simulated' });
-      }
     });
   };
 
@@ -253,13 +248,11 @@ export function App() {
       return;
     }
 
-    const providerId = payload?.workspace.task.providerId ?? 'opencode-cli';
-    if (!CLI_PROVIDERS.has(providerId)) {
+    const providerId = payload?.workspace.task.providerId ?? chain.entries.find((entry) => entry.enabled)?.providerId;
+    if (!providerId) {
       setToast({
-        kind: 'info',
-        message: isTauri()
-          ? 'Select a CLI agent under Runtime to run locally.'
-          : 'Demo mode: agent execution is simulated. Approve a patch to see it applied.',
+        kind: 'error',
+        message: 'Enable a provider in the routing chain before sending a prompt.',
       });
       return;
     }
@@ -346,13 +339,15 @@ export function App() {
       <Masthead
         workspace={payload.workspace}
         stats={stats}
-        demoMode={payload.workspace.isDemo}
-        onResetDemo={() => {
-          void api.resetDemo().then((next) => {
-            setPayload(next);
-            setSelectedId(null);
-            setToast({ kind: 'success', message: 'Demo workspace reset' });
-          });
+        onOpenWorkspace={async () => {
+          const selected = await open({ directory: true, multiple: false, title: 'Open workspace' });
+          if (typeof selected === 'string') {
+            await runAction(async () => {
+              const next = await api.openWorkspace(selected);
+              setPayload(next);
+              setSelectedId(null);
+            });
+          }
         }}
       />
 
@@ -432,7 +427,6 @@ export function App() {
         branch={payload.workspace.branch}
         sessionId={payload.sessionId}
         storage={storage}
-        demoMode={payload.workspace.isDemo}
       />
 
       <TerminalDrawer

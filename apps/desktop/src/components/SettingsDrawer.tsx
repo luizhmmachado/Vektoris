@@ -17,7 +17,7 @@ interface SettingsDrawerProps {
   onSaveCredential: (providerId: string, secret: string) => void;
   onDeleteCredential: (providerId: string) => void;
   onStartAuth: (providerId: string) => void;
-  onSaveCustomProvider: (input: { displayName: string; providerType: string; baseUrl: string; modelId: string }) => void;
+  onSaveCustomProvider: (input: { id?: string; displayName: string; providerType: string; baseUrl: string; modelId: string }) => void;
   onDeleteCustomProvider: (providerId: string) => void;
   bridgeStatus?: BridgeStatus;
 }
@@ -49,6 +49,7 @@ export function SettingsDrawer({
   const [draft, setDraft] = useState<ChainConfig>(chain);
   const [secrets, setSecrets] = useState<Record<string, string>>({});
   const [custom, setCustom] = useState({ displayName: '', providerType: 'openai-compatible', baseUrl: '', modelId: '' });
+  const [editingCustomId, setEditingCustomId] = useState<string | undefined>();
 
   useEffect(() => {
     setDraft(chain);
@@ -249,7 +250,7 @@ export function SettingsDrawer({
                 </select>
                 <input className="mono" placeholder="Base URL" value={custom.baseUrl} onChange={(event) => setCustom({ ...custom, baseUrl: event.target.value })} />
                 <input className="mono" placeholder="Model ID" value={custom.modelId} onChange={(event) => setCustom({ ...custom, modelId: event.target.value })} />
-                <button type="button" className="mini-button mini-approve" disabled={busy || !custom.displayName || !custom.baseUrl || !custom.modelId} onClick={() => { onSaveCustomProvider(custom); setCustom({ displayName: '', providerType: 'openai-compatible', baseUrl: '', modelId: '' }); }}>Add provider</button>
+                <button type="button" className="mini-button mini-approve" disabled={busy || !custom.displayName || !custom.baseUrl || !custom.modelId} onClick={() => { onSaveCustomProvider({ ...custom, ...(editingCustomId ? { id: editingCustomId } : {}) }); setCustom({ displayName: '', providerType: 'openai-compatible', baseUrl: '', modelId: '' }); setEditingCustomId(undefined); }}>{editingCustomId ? 'Save provider' : 'Add provider'}</button>
               </div>
             </section>
           ) : null}
@@ -306,7 +307,7 @@ export function SettingsDrawer({
                           >
                             Save
                           </button>
-                          {provider.kind === 'custom' ? <button type="button" className="mini-button mini-deny" onClick={() => onDeleteCustomProvider(provider.id)}>Delete provider</button> : null}
+                          {provider.kind === 'custom' ? <><button type="button" className="mini-button" onClick={() => { setEditingCustomId(provider.id); setCustom({ displayName: provider.displayName, providerType: provider.customType ?? 'openai-compatible', baseUrl: provider.baseUrl ?? '', modelId: provider.defaultModel }); onTab('providers'); }}>Edit</button><button type="button" className="mini-button mini-deny" onClick={() => onDeleteCustomProvider(provider.id)}>Delete provider</button></> : null}
                           <button
                             type="button"
                             className="mini-button mini-deny"

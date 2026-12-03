@@ -307,6 +307,7 @@ pub fn get_credential(
 #[tauri::command(rename_all = "camelCase")]
 pub fn save_custom_provider(
     state: State<'_, AppState>,
+    id: Option<String>,
     display_name: String,
     provider_type: String,
     base_url: String,
@@ -321,7 +322,7 @@ pub fn save_custom_provider(
     if !matches!(provider_type.as_str(), "openai-compatible" | "anthropic" | "ollama") {
         return Err("unsupported custom provider type".to_string());
     }
-    let id = format!("custom-{}", Uuid::new_v4().simple());
+    let id = id.filter(|value| value.starts_with("custom-")).unwrap_or_else(|| format!("custom-{}", Uuid::new_v4().simple()));
     let provider = serde_json::json!({
         "id": id,
         "displayName": display_name,
@@ -337,7 +338,9 @@ pub fn save_custom_provider(
         "freeTier": { "available": false, "notes": "User-configured provider", "requiresCard": false },
         "docsUrl": ""
     });
-    state.inner.custom_providers.lock().map_err(|error| error.to_string())?.push(provider);
+    let mut custom = state.inner.custom_providers.lock().map_err(|error| error.to_string())?;
+    if let Some(existing) = custom.iter_mut().find(|existing| existing["id"].as_str() == Some(&id)) { *existing = provider; } else { custom.push(provider); }
+    drop(custom);
     state.persist_custom_providers()?;
     let mut chain = state.lock_chain()?.clone();
     chain.entries.push(vektoris_core::chain::ChainEntry::new(id));

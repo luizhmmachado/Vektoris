@@ -5,5 +5,6 @@ export * from './diff.js';
 export * from './handoff.js';
 export * from './bridge.js';
 export * from './transport.js';
+export * from './highlight.js';
 
 export const SHARED_PROTOCOL_VERSION = 1 as const;

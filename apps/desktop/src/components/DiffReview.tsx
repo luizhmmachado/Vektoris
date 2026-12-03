@@ -1,5 +1,6 @@
 import { decisionFor } from '../lib/review';
 import type { Decision, DiffHunk, HunkDecision, PatchRecord } from '../lib/types';
+import { highlightCodeLine } from '@vektoris/shared-protocol';
 
 interface DiffReviewProps {
   patch: PatchRecord | null;
@@ -23,6 +24,10 @@ function marker(type: string): string {
     return '−';
   }
   return ' ';
+}
+
+function HighlightedCode({ value }: { value: string }) {
+  return <>{highlightCodeLine(value).map((token, index) => <span className={`syntax-${token.kind}`} key={`${index}-${token.text}`}>{token.text}</span>)}</>;
 }
 
 function HunkCard({
@@ -84,7 +89,7 @@ function HunkCard({
               >
                 <span className="mono line-number">{line.oldLineNumber ?? ''}</span>
                 <span className="mono line-marker">{marker(line.type)}</span>
-                <span className="mono line-content">{line.content || ' '}</span>
+                <span className="mono line-content"><HighlightedCode value={line.content || ' '} /></span>
               </div>
             ))}
           </div>
@@ -97,7 +102,7 @@ function HunkCard({
               >
                 <span className="mono line-number">{line.newLineNumber ?? ''}</span>
                 <span className="mono line-marker">{marker(line.type)}</span>
-                <span className="mono line-content">{line.content || ' '}</span>
+                <span className="mono line-content"><HighlightedCode value={line.content || ' '} /></span>
               </div>
             ))}
           </div>
@@ -112,7 +117,7 @@ function HunkCard({
               <span className="mono line-number">{line.oldLineNumber ?? ''}</span>
               <span className="mono line-number">{line.newLineNumber ?? ''}</span>
               <span className="mono line-marker">{marker(line.type)}</span>
-              <span className="mono line-content">{line.content || ' '}</span>
+              <span className="mono line-content"><HighlightedCode value={line.content || ' '} /></span>
             </div>
           ))}
         </div>

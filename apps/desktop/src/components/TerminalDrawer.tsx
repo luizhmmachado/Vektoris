@@ -21,6 +21,8 @@ export function TerminalDrawer({
 }: TerminalDrawerProps) {
   const [input, setInput] = useState('');
   const outputRef = useRef<HTMLPreElement>(null);
+  const verificationUrl = output.match(/https?:\/\/[^\s)]+/i)?.[0];
+  const deviceCode = output.match(/(?:code|device code)\s*[:=]\s*([A-Z0-9-]{4,})/i)?.[1];
 
   useEffect(() => {
     if (outputRef.current) {
@@ -54,6 +56,19 @@ export function TerminalDrawer({
       <pre className="terminal-output mono" ref={outputRef}>
         {output || 'Waiting for agent output...'}
       </pre>
+
+      {verificationUrl || deviceCode ? (
+        <section className="oauth-card">
+          <span className="mono eyebrow">IN-APP DEVICE AUTH</span>
+          {deviceCode ? (
+            <div className="oauth-code-row">
+              <code>{deviceCode}</code>
+              <button type="button" className="mini-button" onClick={() => void navigator.clipboard?.writeText(deviceCode)}>Copy code</button>
+            </div>
+          ) : null}
+          {verificationUrl ? <iframe className="oauth-frame" title="OAuth verification" src={verificationUrl} /> : <span className="mono muted">Enter the code above in the verification flow.</span>}
+        </section>
+      ) : null}
 
       <form
         className="terminal-input"

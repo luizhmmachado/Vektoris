@@ -1,0 +1,15 @@
+{
+  "expo": {
+    "name": "Vektoris Companion",
+    "slug": "vektoris-companion",
+    "version": "0.0.1",
+    "orientation": "portrait",
+    "scheme": "vektoris",
+    "userInterfaceStyle": "dark",
+    "android": {
+      "package": "dev.vektoris.companion",
+      "permissions": ["CAMERA"]
+    },
+    "plugins": ["expo-camera"]
+  }
+}

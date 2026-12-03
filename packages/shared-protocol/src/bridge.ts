@@ -110,6 +110,12 @@ export const bridgeCommandSchema = z.discriminatedUnion('type', [
     .strict(),
   z
     .object({
+      type: z.literal('request_patch'),
+      patchId: idSchema,
+    })
+    .strict(),
+  z
+    .object({
       type: z.literal('pair'),
       pairingToken: idSchema,
     })

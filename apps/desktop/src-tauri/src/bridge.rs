@@ -268,6 +268,31 @@ async fn handle_command(context: &ServerContext, socket: &mut WebSocket, raw: &s
                 .await;
             publish_state(&context.hub, &context.state);
         }
+        "request_patch" => {
+            let Some(patch_id) = command.get("patchId").and_then(Value::as_str) else {
+                return send_error(socket, None, "invalid_command", "patchId is required").await;
+            };
+            let result = context.state.lock_patches().and_then(|patches| {
+                patches
+                    .list()
+                    .iter()
+                    .find(|patch| patch.id == patch_id)
+                    .cloned()
+                    .ok_or_else(|| "patch not found".to_string())
+            });
+            match result {
+                Ok(patch) => {
+                    let _ = socket
+                        .send(Message::Text(
+                            json!({ "type": "patch_updated", "patch": patch })
+                                .to_string()
+                                .into(),
+                        ))
+                        .await;
+                }
+                Err(error) => send_error(socket, None, "patch_not_found", &error).await,
+            }
+        }
         "approve_patch" | "deny_patch" => {
             let Some(patch_id) = command.get("patchId").and_then(Value::as_str) else {
                 return send_error(socket, None, "invalid_command", "patchId is required").await;

@@ -37,6 +37,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libfuse2
       - run: pnpm install --frozen-lockfile
+      - name: Build workspace packages
+        run: |
+          pnpm --filter @vektoris/shared-protocol build
+          pnpm --filter @vektoris/core-orchestrator build
+          pnpm --filter @vektoris/desktop build
       - name: Build Linux packages
         run: pnpm --filter @vektoris/desktop exec tauri build --bundles deb,appimage
       - uses: actions/upload-artifact@v4
@@ -60,6 +65,11 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Build workspace packages
+        run: |
+          pnpm --filter @vektoris/shared-protocol build
+          pnpm --filter @vektoris/core-orchestrator build
+          pnpm --filter @vektoris/desktop build
       - name: Build Windows installers
         run: pnpm --filter @vektoris/desktop exec tauri build --bundles nsis,msi
       - uses: actions/upload-artifact@v4

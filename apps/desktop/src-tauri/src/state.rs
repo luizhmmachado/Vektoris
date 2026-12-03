@@ -260,8 +260,9 @@ impl AppState {
             .recent_workspaces
             .lock()
             .map_err(|error| error.to_string())?;
-        recent.retain(|item| item != &path.to_string_lossy());
-        recent.insert(0, path.to_string_lossy().to_string());
+        let recent_key = path.to_string();
+        recent.retain(|item| item != &recent_key);
+        recent.insert(0, recent_key);
         recent.truncate(10);
         let recent_path = self.inner.data_dir.join("recent-workspaces.json");
         let recent_json =

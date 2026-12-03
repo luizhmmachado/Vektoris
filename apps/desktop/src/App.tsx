@@ -21,6 +21,7 @@ import {
   onToast,
 } from './lib/api';
 import { findPatch, nextPatchId, selectedHunkIds, summarizePatches } from './lib/review';
+import { runCloudTask } from './lib/cloud';
 import type { BootstrapPayload, BridgeStatus, HunkDecision, ToastEvent } from './lib/types';
 
 export function App() {
@@ -258,11 +259,16 @@ export function App() {
     }
 
     void runAction(async () => {
-      const id = await api.runCliTask(providerId, prompt);
-      setProcessId(id);
-      setTerminalOutput('');
-      setTerminalOpen(true);
-      setRunning(isTauri());
+      const provider = payload?.providers.find((item) => item.id === providerId);
+      if (provider?.transport === 'cli') {
+        const id = await api.runCliTask(providerId, prompt);
+        setProcessId(id);
+        setTerminalOutput('');
+        setTerminalOpen(true);
+        setRunning(isTauri());
+      } else if (payload) {
+        await runCloudTask(payload, prompt);
+      }
       setCommand('');
     });
   };

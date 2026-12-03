@@ -29,6 +29,15 @@ export const api = {
   saveChain: (chain: ChainConfig) => isTauri() ? invoke<ChainConfig>('save_chain', { chain }) : desktopOnly(),
   saveCredential: (providerId: string, secret: string) => isTauri() ? invoke<CredentialStatus[]>('save_credential', { providerId, secret }) : desktopOnly(),
   deleteCredential: (providerId: string) => isTauri() ? invoke<CredentialStatus[]>('delete_credential', { providerId }) : desktopOnly(),
+  getCredential: (providerId: string) => isTauri() ? invoke<string | null>('get_credential', { providerId }) : desktopOnly(),
+  listWorkspaceFiles: () => isTauri() ? invoke<string[]>('list_workspace_files') : desktopOnly(),
+  readWorkspaceFile: (path: string) => isTauri() ? invoke<string>('read_workspace_file', { path }) : desktopOnly(),
+  stageUnifiedDiff: (diff: string, providerId: string, model: string, taskId: string) => isTauri()
+    ? invoke<PatchRecord[]>('stage_unified_diff', { diff, providerId, model, taskId })
+    : desktopOnly(),
+  recordTimeline: (entryType: string, message: string, providerId?: string, metadata?: Record<string, unknown>) => isTauri()
+    ? invoke<TimelineEntry>('record_timeline', { entryType, message, providerId: providerId ?? null, metadata: metadata ?? null })
+    : desktopOnly(),
   runCliTask: (providerId: string, prompt: string) => isTauri() ? invoke<string>('run_cli_task', { providerId, prompt }) : desktopOnly(),
   startAuthFlow: (providerId: string) => isTauri() ? invoke<string>('start_auth_flow', { providerId }) : desktopOnly(),
   sendProcessInput: (processId: string, data: string) => isTauri() ? invoke('send_process_input', { processId, data }) : desktopOnly(),

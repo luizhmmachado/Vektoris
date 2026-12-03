@@ -206,6 +206,12 @@ importers:
       '@tauri-apps/plugin-dialog':
         specifier: ^2.2.0
         version: 2.9.0
+      '@vektoris/core-orchestrator':
+        specifier: workspace:*
+        version: link:../../packages/core-orchestrator
+      '@vektoris/shared-protocol':
+        specifier: workspace:*
+        version: link:../../packages/shared-protocol
       react:
         specifier: ^19.1.0
         version: 19.3.1

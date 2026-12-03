@@ -1,3 +1,5 @@
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::thread;
 
 use tauri::{AppHandle, Emitter, State};
@@ -285,6 +287,132 @@ pub fn delete_credential(
         .delete(&provider_id)
         .map_err(|error| error.to_string())?;
     credential_status(state)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn get_credential(
+    state: State<'_, AppState>,
+    provider_id: String,
+) -> Result<Option<String>, String> {
+    if !provider_exists(&provider_id) {
+        return Err(format!("unknown provider: {provider_id}"));
+    }
+    state
+        .inner
+        .credentials
+        .get(&provider_id)
+        .map_err(|error| error.to_string())
+}
+
+fn workspace_root(state: &State<'_, AppState>) -> Result<PathBuf, String> {
+    let root = state.lock_workspace()?.root.clone();
+    if root.as_os_str().is_empty() {
+        return Err("open a workspace before using workspace tools".to_string());
+    }
+    Ok(root)
+}
+
+fn safe_workspace_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    let candidate = root.join(relative);
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|error| format!("cannot resolve workspace: {error}"))?;
+    let canonical_candidate = candidate
+        .canonicalize()
+        .map_err(|error| format!("cannot resolve workspace file: {error}"))?;
+    if !canonical_candidate.starts_with(&canonical_root) {
+        return Err("workspace tool path escapes the selected workspace".to_string());
+    }
+    Ok(canonical_candidate)
+}
+
+fn collect_workspace_files(
+    root: &Path,
+    current: &Path,
+    files: &mut Vec<String>,
+) -> Result<(), String> {
+    for entry in fs::read_dir(current).map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if entry
+            .file_type()
+            .map_err(|error| error.to_string())?
+            .is_dir()
+            && matches!(name.as_str(), ".git" | "node_modules" | "target" | ".turbo")
+        {
+            continue;
+        }
+        if path.is_dir() {
+            collect_workspace_files(root, &path, files)?;
+        } else if path.is_file() {
+            if let Ok(relative) = path.strip_prefix(root) {
+                files.push(relative.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn list_workspace_files(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    let root = workspace_root(&state)?;
+    let mut files = Vec::new();
+    collect_workspace_files(&root, &root, &mut files)?;
+    files.sort();
+    Ok(files)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn read_workspace_file(state: State<'_, AppState>, path: String) -> Result<String, String> {
+    let root = workspace_root(&state)?;
+    let file = safe_workspace_path(&root, &path)?;
+    fs::read_to_string(file).map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn stage_unified_diff(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    diff: String,
+    provider_id: String,
+    model: String,
+    task_id: String,
+) -> Result<Vec<PatchRecord>, String> {
+    if diff.trim().is_empty() {
+        return Err("the proposed diff is empty".to_string());
+    }
+    let patches = {
+        let mut store = state.lock_patches()?;
+        store
+            .stage_unified_diff(&diff, &model, Some(&provider_id), Some(&task_id))
+            .map_err(|error| error.to_string())?;
+        store.list().to_vec()
+    };
+    emit_patches(&app, &state);
+    Ok(patches)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn record_timeline(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    entry_type: String,
+    message: String,
+    provider_id: Option<String>,
+    metadata: Option<serde_json::Value>,
+) -> Result<TimelineEntry, String> {
+    let task_id = state.lock_workspace()?.task.id.clone();
+    let mut entry = TimelineEntry::new(&task_id, &entry_type, message);
+    if let Some(provider_id) = provider_id {
+        entry = entry.with_provider(provider_id);
+    }
+    if let Some(metadata) = metadata {
+        entry = entry.with_metadata(metadata);
+    }
+    push_timeline(&state, entry.clone());
+    emit_timeline(&app, &entry);
+    Ok(entry)
 }
 
 #[tauri::command(rename_all = "camelCase")]

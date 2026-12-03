@@ -1,1 +1,355 @@
 # Vektoris
+
+Local-first AI coding orchestrator and diff review hub. Vektoris routes a single task
+across every major free AI tier (cloud APIs, embedded CLIs and local models), survives
+rate limits without losing context, and gates every file mutation behind an explicit
+Approve/Deny review.
+
+> **Status: Phase 3 complete.** Phase 1 (monorepo, shared protocol, failover engine),
+> Phase 2 (Tauri v2 shell, Rust patch staging, shadow worktree, PTY/OAuth runner, keyring
+> storage and review UI), and Phase 3 (LAN bridge, QR pairing and Expo Android companion)
+> are implemented.
+
+## Phase 1 scope
+
+| Deliverable                                                               | Status |
+| ------------------------------------------------------------------------- | ------ |
+| pnpm + Turborepo monorepo, strict TypeScript                              | Done   |
+| `packages/shared-protocol` (Zod schemas + transport contracts)            | Done   |
+| 11 curated cloud free-tier provider presets                               | Done   |
+| OpenAI-compatible adapter with HTTP 429/402/503/504 classification        | Done   |
+| Dynamic OpenRouter `:free` model discovery (`pricing.prompt === "0"`)     | Done   |
+| Embedded CLI interfaces for OpenCode (Zen free) and Codex (ChatGPT OAuth) | Done   |
+| Provider health registry with `retryAfter` cooldowns                      | Done   |
+| Ordered, reorderable fallback chain                                       | Done   |
+| Context Handoff Protocol + history compaction                             | Done   |
+| 429/quota cascade failover tests (cloud and CLI)                          | Done   |
+
+## Phase 2 scope
+
+| Deliverable                                                              | Status |
+| ------------------------------------------------------------------------ | ------ |
+| `crates/vektoris-core` — UI-free Rust core with headless tests            | Done   |
+| Unified-diff parser, hunk model and selective apply                      | Done   |
+| Patch store with per-hunk approve/deny and path-escape protection        | Done   |
+| Git-worktree shadow sandbox (agents never write the real tree)          | Done   |
+| Atomic writes with context validation before touching a file             | Done   |
+| PTY runner for OpenCode/Codex plus line-streamed process runner          | Done   |
+| OS keyring credential storage with headless memory fallback              | Done   |
+| Provider-chain configurator (reorder, toggle, model override)            | Done   |
+| Tauri v2 commands/events and React review UI matching the Figma frame    | Done   |
+| Demo workspace generated as a real git repo with four staged mutations   | Done   |
+
+## Repository layout
+
+```text
+vektoris/
+├── apps/
+│   └── desktop/
+│       ├── src/                   # React + Vite review UI
+│       │   ├── components/        # Utility bar, diff review, inspector, drawers
+│       │   └── lib/               # Diff parser, review reducer, Tauri bridge, demo
+│       └── src-tauri/
+│           ├── src/               # Commands, state, provider catalog
+│           └── resources/
+│               └── providers.json # Generated from the TypeScript presets
+├── crates/
+│   └── vektoris-core/
+│       └── src/
+│           ├── diff.rs            # Multi-file unified diff parser + selective apply
+│           ├── patch.rs           # PatchStore, hunk decisions, atomic writes
+│           ├── worktree.rs        # Shadow worktree create/attach/reset/capture
+│           ├── credentials.rs     # Keyring, memory and resilient stores
+│           ├── chain.rs           # Failover chain model and validation
+│           ├── cli.rs             # CLI specs, piped runner, PTY runner
+│           └── demo.rs            # Real demo repository with four mutations
+├── packages/
+│   ├── shared-protocol/           # Zod schemas shared by desktop + mobile
+│   │   └── src/
+│   │       ├── diff.ts            # PendingPatch, hunks, approve/deny decisions
+│   │       ├── handoff.ts         # HandoffSnapshot, HandoffEvent, packet
+│   │       ├── bridge.ts          # BridgeTransport, commands, events, QR pairing
+│   │       └── provider.ts        # ProviderStatus, FallbackChainConfig
+│   └── core-orchestrator/         # Routing, failover and handoff engine
+│       └── src/
+│           ├── adapters/          # OpenAI-compatible + OpenRouter discovery
+│           ├── cli/               # OpenCode/Codex runner interfaces + parsers
+│           ├── registry/          # Provider presets (tiers 1–3)
+│           ├── errors.ts          # Normalized failures + limit detection
+│           ├── fallback-chain.ts  # Ordered, reorderable priority queue
+│           ├── health.ts          # Cooldowns and retry-after bookkeeping
+│           ├── handoff.ts         # Snapshot builder, renderer, injector
+│           └── orchestrator.ts    # Cascade execution + AllProvidersFailedError
+├── Cargo.toml                     # Rust workspace (vektoris-core)
+├── pnpm-workspace.yaml
+├── turbo.json
+└── tsconfig.base.json
+```
+
+## Quick start
+
+```bash
+pnpm install
+pnpm build
+pnpm test
+```
+
+Run only the orchestrator suite or the Rust core:
+
+```bash
+pnpm --filter @vektoris/core-orchestrator test
+pnpm test:rust
+```
+
+### Desktop app
+
+The desktop shell is a Tauri v2 app. It needs the platform webview toolchain
+(`libwebkit2gtk-4.1-dev`, `libgtk-3-dev` and `libayatana-appindicator3-dev` on Debian/Ubuntu).
+
+```bash
+# browser preview, demo data, no native dependencies
+pnpm --filter @vektoris/desktop dev
+
+# native shell
+pnpm app:dev
+
+# production bundle
+pnpm app:build
+```
+
+The frontend compiles and is fully interactive in a browser through demo mode. Demo mode
+parses the same unified diff that the Rust demo workspace produces and runs the same
+approve/deny/apply semantics in memory, so the review flow can be exercised without a
+native build.
+
+Rust crates are validated without building Tauri:
+
+```bash
+cargo test -p vektoris-core
+```
+
+## Phase 2 architecture
+
+### Rust core (`crates/vektoris-core`)
+
+The core is intentionally UI-free and has no Tauri dependency. It can be tested on a
+headless machine.
+
+- **`diff`** parses multi-file unified diffs, tracks old/new line numbers, marks added,
+  modified, deleted and renamed files, records `\ No newline at end of file`, and applies
+  a chosen subset of hunks. Hunks are processed bottom-up with offsets so applying only
+  the second hunk still lands on the right line.
+- **`patch`** turns a parsed diff into `PatchRecord`s. Each hunk starts `pending`; the
+  patch becomes `approved` only when every hunk is approved (or explicitly approved as a
+  whole) and `denied` only when every hunk is denied. Applying validates file context,
+  refuses absolute paths and `..` escapes, writes through a temporary file and renames it
+  atomically.
+- **`worktree`** creates `git worktree add --detach` sandboxes. Agents run against the
+  shadow tree; `capture_diff` adds intent-to-add entries, captures untracked files and
+  clears the index so the shadow tree is left exactly as the agent wrote it.
+- **`credentials`** exposes a `CredentialStore` trait with three implementations:
+  OS keyring, in-memory, and a resilient store that tries the keyring and falls back to
+  memory when no Secret Service is reachable. Secrets are never returned to the frontend.
+- **`chain`** mirrors the TypeScript fallback order, validates duplicate/empty/all-disabled
+  chains, and supports reorder, toggle, model override and merge of newly added providers.
+- **`cli`** builds OpenCode/Codex run and login specs, streams piped output, and exposes a
+  `PtyControl` handle for interactive OAuth flows (write to stdin, kill the process).
+
+### Tauri shell (`apps/desktop/src-tauri`)
+
+Commands:
+
+| Command             | Purpose                                                           |
+| ------------------- | ----------------------------------------------------------------- |
+| `bootstrap`         | Seeds the demo workspace on first launch and returns full UI state |
+| `reset_demo`        | Rebuilds the demo repository and restages four mutations           |
+| `open_workspace`    | Opens a real repo and attaches a fresh shadow worktree             |
+| `decide_hunk`       | Approve, deny or reset one hunk                                    |
+| `decide_patch`      | Approve, deny or reset a whole file                                |
+| `apply_patch`       | Writes approved hunks to the real workspace atomically             |
+| `apply_all`         | Applies every patch with approved hunks                            |
+| `save_chain`        | Validates and persists the provider order to `chain.json`          |
+| `save_credential`   | Writes a secret to the keyring (or the session fallback)           |
+| `run_cli_task`      | Resets the shadow tree and runs a CLI agent inside a PTY           |
+| `start_auth_flow`   | Runs the provider's OAuth/device login inside a PTY                |
+| `send_process_input`| Writes keystrokes to a running PTY (OAuth codes, confirmations)    |
+| `cancel_process`    | Kills a running agent or login process                             |
+
+Events: `vektoris://patches`, `vektoris://timeline`, `vektoris://status`,
+`vektoris://agent-output` and `vektoris://toast`.
+
+Provider metadata is generated from the TypeScript presets, not duplicated:
+
+```bash
+pnpm providers:export   # writes apps/desktop/src-tauri/resources/providers.json
+```
+
+The file is embedded into the Rust binary with `include_str!`, so the shell and the
+orchestrator always expose the same 11 free cloud routes and the same CLI definitions.
+
+### Review UI (`apps/desktop/src`)
+
+The screen follows the Figma desktop frame:
+
+- **Utility bar** — workspace path, branch, live route, free-key count and context usage.
+- **Staged changes** — every pending file mutation with additions/deletions and status.
+- **Agent telemetry** — handoffs, resumed sessions and staged mutations.
+- **Diff review** — split/unified views, per-hunk approve/deny, Deny, Request Edit and
+  Approve & Write. `Esc` denies, `⌘↵` approves and writes, `↑↓`/`j k` move between files.
+- **Governance inspector** — active decision, review scope, provider session, write policy
+  and shortcuts.
+- **Command bar** — follow-up prompt with routing mode and PTY terminal drawer.
+- **Configuration drawer** — reorder/toggle the failover chain, store API keys, start
+  OAuth flows.
+
+## Phase 2 limitations
+
+- Native Tauri compilation requires webview system libraries. The Rust core and the
+  frontend are validated independently; the native shell should be built on a workstation
+  with the Tauri prerequisites installed.
+- Linux keyring access uses the Secret Service when available. Headless or containerized
+  sessions fall back to a per-process memory store, which is reported as `hybrid` in the
+  status bar. Production secrets should be stored on a desktop session with a real keyring.
+- The desktop shell executes CLI agents (OpenCode/Codex) directly. Cloud HTTP providers
+  remain in the Phase 1 orchestrator and are wired to the LAN bridge in Phase 3.
+
+## Phase 3 — LAN companion
+
+The desktop starts an Axum bridge on `0.0.0.0:47921` (or `VEKTORIS_BRIDGE_PORT`) with:
+
+- `GET /api/pair` — returns the rotating session token, workspace metadata, WebSocket URL
+  and an SVG QR code payload;
+- `GET /ws?sessionToken=…` — authenticated WebSocket carrying `server_hello`, timeline,
+  status and patch events;
+- prompt dispatch from Android to the desktop command bar;
+- patch approval/denial and `approve_all` commands with the same governance gate used by
+  the desktop UI.
+
+`packages/shared-protocol` contains the transport-neutral `BridgeTransport` contract and
+the reusable `LanWebSocketTransport`. `apps/mobile` is an Expo SDK 52 Android companion
+with QR scanning, live feed, prompt dispatch and mobile Approve/Deny controls. The bridge
+does not expose credentials; pairing uses a session token and the payload expires after
+12 hours.
+
+## Provider pool
+
+Exactly 11 curated cloud free-tier routes are shipped:
+
+| Tier | Provider                | Default model                         | Credential                                       |
+| ---- | ----------------------- | ------------------------------------- | ------------------------------------------------ |
+| 1    | OpenRouter Free Router  | `openrouter/free`                     | `OPENROUTER_API_KEY`                             |
+| 1    | GitHub Models           | `gpt-4o-mini`                         | `GITHUB_MODELS_TOKEN` / `GITHUB_TOKEN`           |
+| 1    | Hugging Face Serverless | `Qwen/Qwen2.5-Coder-32B-Instruct`     | `HF_TOKEN`                                       |
+| 2    | Google AI Studio        | `gemini-2.5-flash`                    | `GEMINI_API_KEY`                                 |
+| 2    | Cerebras                | `gpt-oss-120b`                        | `CEREBRAS_API_KEY`                               |
+| 2    | Groq                    | `llama-3.3-70b-versatile`             | `GROQ_API_KEY`                                   |
+| 2    | NVIDIA NIM              | `meta/llama-3.3-70b-instruct`         | `NVIDIA_API_KEY`                                 |
+| 2    | Mistral Experiment      | `codestral-latest`                    | `MISTRAL_API_KEY`                                |
+| 2    | Cloudflare Workers AI   | `@cf/qwen/qwen2.5-coder-32b-instruct` | `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` |
+| 2    | Cohere Trial            | `command-a-03-2025`                   | `COHERE_API_KEY`                                 |
+| 2    | DeepSeek Direct         | `deepseek-chat`                       | `DEEPSEEK_API_KEY`                               |
+
+Optional extras (not counted in the 11): SambaNova and Together AI free-credit pools.
+
+Tier 3 adds the embedded CLIs and local/paid targets:
+
+- **OpenCode CLI** — `opencode run --format json`, using OpenCode Zen free models or any
+  provider already configured in OpenCode. No account/API key required.
+- **Codex CLI** — `codex exec --json`, authenticated through a free ChatGPT account with
+  `codex login --device-auth` (no `OPENAI_API_KEY`).
+- **Ollama** — `http://localhost:11434/v1`, no key.
+- **OpenAI / custom OpenAI-compatible endpoint** — explicit paid fallbacks.
+
+Default priority chain:
+
+```text
+OpenRouter → Google AI Studio → Cerebras → Groq → GitHub Models
+→ OpenCode CLI → Codex CLI → NVIDIA NIM → Mistral
+→ Cloudflare Workers AI → Paid OpenAI → Ollama
+```
+
+The chain is user-reorderable at runtime (`FallbackChain.move`, `.reorder`, `.add`,
+`.remove`).
+
+## Failover and context handoff
+
+```ts
+import {
+  FallbackChain,
+  HandoffEngine,
+  Orchestrator,
+  createAdapterFromPreset,
+  getPreset,
+} from '@vektoris/core-orchestrator';
+
+const orchestrator = new Orchestrator({
+  chain: new FallbackChain(),
+  adapters: [
+    createAdapterFromPreset(getPreset('openrouter')!),
+    createAdapterFromPreset(getPreset('google-ai-studio')!),
+  ],
+  handoff: new HandoffEngine(),
+});
+
+const result = await orchestrator.run({
+  taskId: 'task_42',
+  goal: 'Fix the login redirect loop',
+  constraints: ['Do not change public APIs'],
+  messages: [{ role: 'user', content: 'Fix the login redirect loop' }],
+  repository: {
+    workspaceName: 'my-app',
+    rootPath: '/workspace/my-app',
+    branch: 'fix/login-loop',
+    fileTree: ['src/auth.ts', 'src/routes/login.tsx'],
+  },
+  pendingInstructions: ['Run the auth tests'],
+});
+```
+
+On HTTP 429/402/503/504, a timeout, or a CLI quota message, the orchestrator:
+
+1. normalizes the failure (`ProviderFailure`);
+2. records a cooldown in `ProviderHealthRegistry` (honoring `Retry-After`);
+3. serializes goal, constraints, repository tree, pending patches, compacted history and
+   pending instructions into a `HandoffSnapshot`;
+4. injects that snapshot into the next healthy provider's system prompt (or CLI prompt);
+5. emits a visible `HandoffEvent` with `fromProviderId`, `toProviderId` and reason;
+6. resumes without restarting the task. If all targets fail, it throws
+   `AllProvidersFailedError` carrying every attempt and the final snapshot.
+
+## Tests
+
+The suite validates the required failure cascade:
+
+- `test/failover.test.ts` — 429 → quota exhaustion → success, verifying the handoff
+  prompt contains objective, constraints, staged diff and history.
+- `test/exhaustion.test.ts` — all-provider exhaustion, skip logic, cooldown recovery.
+- `test/adapter.test.ts` — request/response mapping and HTTP 402/429/503/504/401 handling.
+- `test/openrouter.test.ts` — dynamic free-model filtering and catalog errors.
+- `test/cli.test.ts` — OpenCode/Codex invocation specs, NDJSON parsing and CLI quota
+  handoff into the next cloud provider.
+- `test/handoff.test.ts` — compaction, snapshot serialization and prompt injection.
+- `test/presets.test.ts` — all 11 presets, chain resolution and adapter factory.
+- `packages/shared-protocol/test/protocol.test.ts` — patch, handoff, bridge and pairing
+  schemas.
+
+## Security notes
+
+- Phase 1 reads credentials from environment variables. Phase 2 stores desktop secrets in
+  the OS keyring and only sends `configured: true/false` to the frontend — never the secret.
+- CLI agents run inside a temporary `git worktree`. Every disk mutation becomes a
+  `PendingPatch`; nothing reaches the real workspace until a hunk or file is approved.
+- Patch application refuses absolute paths and `..` traversal, validates the original
+  context, and writes through an atomic rename so a failed apply leaves the file untouched.
+- The Tauri CSP is disabled for the local demo bundle; tighten it before shipping to
+  untrusted web content. The app loads only local assets.
+- The handoff snapshot is sanitized/size-bounded (history and diff truncation) and
+  contains no credentials.
+
+## Roadmap
+
+- ~~**Phase 1:** monorepo, shared protocol, failover and handoff engine.~~ Done.
+- ~~**Phase 2:** Tauri v2 shell, Rust patch staging, git-worktree shadow sandbox,
+  PTY/OAuth runner, keyring + chain configurator UI, diff review screen.~~ Done.
+- ~~**Phase 3:** Axum LAN WebSocket server, QR pairing, Expo Android companion with live
+  feed and mobile Approve/Deny.~~ Done.

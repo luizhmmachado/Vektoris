@@ -1,0 +1,138 @@
+name: Release Vektoris
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build
+        required: true
+        default: v0.0.1
+
+permissions:
+  contents: write
+
+env:
+  RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+
+jobs:
+  desktop-linux:
+    name: Linux desktop bundles
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.26.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libfuse2
+      - run: pnpm install --frozen-lockfile
+      - name: Build Linux packages
+        run: pnpm --filter @vektoris/desktop exec tauri build --bundles deb,appimage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vektoris-linux
+          path: |
+            apps/desktop/src-tauri/target/release/bundle/deb/*.deb
+            apps/desktop/src-tauri/target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error
+
+  desktop-windows:
+    name: Windows desktop bundles
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.26.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build Windows installers
+        run: pnpm --filter @vektoris/desktop exec tauri build --bundles nsis,msi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vektoris-windows
+          path: |
+            apps/desktop/src-tauri/target/release/bundle/nsis/*.exe
+            apps/desktop/src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: error
+
+  mobile-android:
+    name: Android companion bundle
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.26.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Export Android JavaScript bundle
+        run: |
+          pnpm --filter @vektoris/mobile build
+          tar -czf vektoris-mobile-android-export.tar.gz -C apps/mobile/dist .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vektoris-mobile-export
+          path: vektoris-mobile-android-export.tar.gz
+          if-no-files-found: error
+
+  mobile-android-apk:
+    name: Android APK (EAS)
+    if: ${{ secrets.EXPO_TOKEN != '' }}
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.26.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build signed Android APK with EAS
+        working-directory: apps/mobile
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          pnpm dlx eas-cli@latest build --platform android --profile production --non-interactive --wait --json > eas-build.json
+          node -e "const fs=require('fs'); const data=JSON.parse(fs.readFileSync('eas-build.json','utf8')); const url=data[0]?.artifacts?.buildUrl || data.artifacts?.buildUrl; if(!url) throw new Error('EAS did not return an APK URL'); console.log(url); fs.writeFileSync('apk-url.txt', url);"
+          curl -L "$(cat apk-url.txt)" -o vektoris-mobile-android.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vektoris-mobile-apk
+          path: apps/mobile/vektoris-mobile-android.apk
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub release assets
+    needs: [desktop-linux, desktop-windows, mobile-android, mobile-android-apk]
+    if: ${{ always() && needs.desktop-linux.result == 'success' && needs.desktop-windows.result == 'success' && needs.mobile-android.result == 'success' && (needs.mobile-android-apk.result == 'success' || needs.mobile-android-apk.result == 'skipped') }}
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+      - name: Flatten release assets
+        run: |
+          mkdir -p flattened
+          find release-assets -type f -exec cp {} flattened/ \;
+      - name: Upload assets to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$RELEASE_TAG" flattened/* --clobber --repo "$GITHUB_REPOSITORY"

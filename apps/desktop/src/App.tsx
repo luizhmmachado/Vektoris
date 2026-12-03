@@ -15,6 +15,7 @@ import {
   isTauri,
   onAgentOutput,
   onBridgePrompt,
+  onCliHandoff,
   onPatches,
   onStatus,
   onTimeline,
@@ -101,6 +102,13 @@ export function App() {
     register(onBridgePrompt((prompt) => {
       setCommand(prompt);
       setToast({ kind: 'info', message: 'Prompt received from LAN companion' });
+    }), () => undefined);
+
+    register(onCliHandoff((handoff) => {
+      setPayload((current) => {
+        if (current) void runAction(async () => runCloudTask(current, handoff.prompt));
+        return current;
+      });
     }), () => undefined);
 
     return () => {

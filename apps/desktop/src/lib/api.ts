@@ -8,7 +8,7 @@ import type {
 
 export const EVENTS = {
   timeline: 'vektoris://timeline', patches: 'vektoris://patches', status: 'vektoris://status',
-  agentOutput: 'vektoris://agent-output', toast: 'vektoris://toast', bridgePrompt: 'vektoris://bridge-prompt',
+  agentOutput: 'vektoris://agent-output', toast: 'vektoris://toast', bridgePrompt: 'vektoris://bridge-prompt', cliHandoff: 'vektoris://cli-handoff',
 } as const;
 
 export function isTauri(): boolean {
@@ -65,6 +65,9 @@ export async function onToast(handler: (toast: ToastEvent) => void): Promise<Unl
 }
 export async function onBridgePrompt(handler: (prompt: string) => void): Promise<UnlistenFn> {
   return isTauri() ? listen<{ prompt: string }>(EVENTS.bridgePrompt, ({ payload }) => handler(payload.prompt)) : () => {};
+}
+export async function onCliHandoff(handler: (payload: { prompt: string; providerId: string; snapshot: Record<string, unknown> }) => void): Promise<UnlistenFn> {
+  return isTauri() ? listen<{ prompt: string; providerId: string; snapshot: Record<string, unknown> }>(EVENTS.cliHandoff, ({ payload }) => handler(payload)) : () => {};
 }
 
 export function approveAllPatches(patches: PatchRecord[]): PatchRecord[] {

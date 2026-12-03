@@ -20,6 +20,7 @@ pub const EVENT_PATCHES: &str = "vektoris://patches";
 pub const EVENT_STATUS: &str = "vektoris://status";
 pub const EVENT_AGENT_OUTPUT: &str = "vektoris://agent-output";
 pub const EVENT_TOAST: &str = "vektoris://toast";
+pub const EVENT_CLI_HANDOFF: &str = "vektoris://cli-handoff";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

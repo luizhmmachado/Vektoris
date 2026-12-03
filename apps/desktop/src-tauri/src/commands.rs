@@ -14,7 +14,7 @@ use crate::bridge::pairing_qr_base64;
 use crate::providers::{provider_display_name, provider_exists, provider_ids_requiring_api_key, provider_is_cli};
 use crate::state::{
     now, AppState, BootstrapPayload, TimelineEntry, EVENT_AGENT_OUTPUT, EVENT_PATCHES,
-    EVENT_STATUS, EVENT_TIMELINE, EVENT_TOAST,
+    EVENT_CLI_HANDOFF, EVENT_STATUS, EVENT_TIMELINE, EVENT_TOAST,
 };
 
 fn parse_hunk_decision(value: &str) -> Result<HunkDecision, String> {
@@ -673,8 +673,12 @@ pub fn run_cli_task(
                 }
             }
             Ok(result) => {
+                let handed_off = cli_should_handoff(&format!("{}\n{}", result.stdout, result.stderr));
+                if handed_off {
+                    emit_cli_handoff(&app_handle, &inner, &task_for_thread, &prompt_for_thread, &provider_for_thread, &shadow_for_thread);
+                }
                 if let Ok(mut workspace) = inner.workspace.lock() {
-                    workspace.task.status = "failed".to_string();
+                    workspace.task.status = if handed_off { "running".to_string() } else { "failed".to_string() };
                 }
                 let entry = TimelineEntry::new(
                     &task_for_thread,
@@ -721,6 +725,25 @@ fn cli_should_handoff(text: &str) -> bool {
     let value = text.to_ascii_lowercase();
     ["rate limit", "quota exceeded", "usage limit", "429", "too many requests", "not logged in", "usage cap"]
         .iter().any(|pattern| value.contains(pattern))
+}
+
+fn emit_cli_handoff(app: &AppHandle, inner: &std::sync::Arc<crate::state::Inner>, task_id: &str, prompt: &str, provider_id: &str, shadow: &Path) {
+    let snapshot = serde_json::json!({
+        "version": 1,
+        "taskId": task_id,
+        "goal": prompt,
+        "lastProviderId": provider_id,
+        "reason": "cli quota/rate-limit/auth-cap",
+        "repository": shadow.to_string_lossy(),
+        "stagedDiff": vektoris_core::worktree::capture_diff(shadow).unwrap_or_default(),
+        "stagedPatches": inner.patches.lock().map(|patches| patches.list().to_vec()).unwrap_or_default(),
+    });
+    let entry = TimelineEntry::new(task_id, "handoff", format!("Context handoff {provider_id} → next configured provider (CLI usage limit)"))
+        .with_provider(provider_id.to_string()).with_metadata(snapshot.clone());
+    if let Ok(mut timeline) = inner.timeline.lock() { timeline.push(entry.clone()); }
+    let _ = app.emit(EVENT_TIMELINE, entry.clone());
+    inner.bridge.publish(serde_json::json!({ "type": "timeline_append", "entry": entry }));
+    let _ = app.emit(EVENT_CLI_HANDOFF, serde_json::json!({ "prompt": prompt, "providerId": provider_id, "snapshot": snapshot }));
 }
 
 #[tauri::command(rename_all = "camelCase")]

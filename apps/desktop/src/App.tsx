@@ -431,6 +431,7 @@ export function App() {
       <StatusBar
         providerConnected={Boolean(payload.workspace.task.providerId)}
         branch={payload.workspace.branch}
+        gitStatus={payload.workspace.gitStatus}
         sessionId={payload.sessionId}
         storage={storage}
       />

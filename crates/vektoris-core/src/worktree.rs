@@ -12,6 +12,7 @@ pub struct RepoInfo {
     pub root: PathBuf,
     pub branch: String,
     pub head: String,
+    pub status: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +56,7 @@ pub fn discover_repo(path: &Path) -> CoreResult<RepoInfo> {
     let root = PathBuf::from(root.trim());
     let branch = git_ok(&root, &["branch", "--show-current"]).unwrap_or_default();
     let head = git_ok(&root, &["rev-parse", "--short", "HEAD"]).unwrap_or_default();
+    let status = git_ok(&root, &["status", "--short"]).unwrap_or_default();
     Ok(RepoInfo {
         root,
         branch: if branch.trim().is_empty() {
@@ -63,6 +65,7 @@ pub fn discover_repo(path: &Path) -> CoreResult<RepoInfo> {
             branch.trim().to_string()
         },
         head: head.trim().to_string(),
+        status,
     })
 }
 
@@ -213,6 +216,7 @@ mod tests {
         let info = discover_repo(repo.path()).expect("discover");
         assert_eq!(info.branch, "main");
         assert!(!info.head.is_empty());
+        assert!(info.status.is_empty());
         assert_eq!(info.root, repo.path().canonicalize().expect("canonical"));
     }
 

@@ -104,6 +104,7 @@ pub struct WorkspaceView {
     pub name: String,
     pub root: String,
     pub branch: String,
+    pub git_status: String,
     pub worktree_path: String,
     pub task: TaskView,
 }
@@ -129,6 +130,7 @@ pub struct WorkspaceState {
     pub name: String,
     pub root: PathBuf,
     pub branch: String,
+    pub git_status: String,
     pub shadow: Option<ShadowWorktree>,
     pub task: TaskView,
 }
@@ -139,6 +141,7 @@ impl WorkspaceState {
             name: "No workspace".to_string(),
             root: PathBuf::new(),
             branch: "—".to_string(),
+            git_status: String::new(),
             shadow: None,
             task: TaskView::idle(),
         }
@@ -149,6 +152,7 @@ impl WorkspaceState {
             name: self.name.clone(),
             root: self.root.to_string_lossy().to_string(),
             branch: self.branch.clone(),
+            git_status: self.git_status.clone(),
             worktree_path: self
                 .shadow
                 .as_ref()
@@ -251,6 +255,10 @@ impl AppState {
             .as_ref()
             .map(|info| info.branch.clone())
             .unwrap_or_else(|| "NO GIT".to_string());
+        workspace.git_status = repo
+            .as_ref()
+            .map(|info| info.status.clone())
+            .unwrap_or_default();
         workspace.shadow = shadow;
         workspace.task = TaskView::idle();
         drop(workspace);

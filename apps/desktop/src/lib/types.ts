@@ -115,6 +115,7 @@ export interface WorkspaceView {
   name: string;
   root: string;
   branch: string;
+  gitStatus: string;
   worktreePath: string;
   task: TaskView;
 }

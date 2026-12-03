@@ -1,6 +1,7 @@
 interface StatusBarProps {
   providerConnected: boolean;
   branch: string;
+  gitStatus: string;
   sessionId: string;
   storage: string;
 }
@@ -8,6 +9,7 @@ interface StatusBarProps {
 export function StatusBar({
   providerConnected,
   branch,
+  gitStatus,
   sessionId,
   storage,
 }: StatusBarProps) {
@@ -18,6 +20,7 @@ export function StatusBar({
           ● {providerConnected ? 'Local runtime ready' : 'Offline'}
         </span>
         <span className="muted">{branch}</span>
+        <span className="muted">{gitStatus ? `${gitStatus.split('\n').length} changes` : 'clean'}</span>
         <span className="muted">UTF-8 / TypeScript</span>
       </div>
       <div className="status-right">

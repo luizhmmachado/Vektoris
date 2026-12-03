@@ -2,9 +2,14 @@ name: Build Android APK
 
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: GitHub release tag to receive the APK
+        required: true
+        default: v0.0.1
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -25,4 +30,12 @@ jobs:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
         run: |
           test -n "$EXPO_TOKEN"
-          pnpm dlx eas-cli@latest build --platform android --profile production --non-interactive --wait
+          pnpm dlx eas-cli@latest build --platform android --profile production --non-interactive --wait --json > eas-build.json
+          node -e "const fs=require('fs'); const data=JSON.parse(fs.readFileSync('eas-build.json','utf8')); const url=data[0]?.artifacts?.buildUrl || data.artifacts?.buildUrl; if(!url) throw new Error('EAS did not return an APK URL'); fs.writeFileSync('apk-url.txt', url);"
+          curl -L "$(cat apk-url.txt)" -o vektoris-mobile-android.apk
+      - name: Upload APK to GitHub release
+        working-directory: apps/mobile
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: gh release upload "$RELEASE_TAG" vektoris-mobile-android.apk --clobber --repo "$GITHUB_REPOSITORY"

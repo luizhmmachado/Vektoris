@@ -1,0 +1,101 @@
+import type { TokenUsage } from '@vektoris/shared-protocol';
+import type { LLMProviderAdapter } from '../types.js';
+
+export interface CliSpawnSpec {
+  command: string;
+  args: string[];
+  cwd?: string;
+  env?: Record<string, string>;
+  stdin?: string;
+}
+
+export interface CliProcessResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  signal?: string | null;
+}
+
+export interface CliProcessRunOptions {
+  signal?: AbortSignal;
+  /** Live raw-line callback; enables streaming into the UI timeline in Phase 2. */
+  onLine?: (line: string, stream: 'stdout' | 'stderr') => void;
+}
+
+/**
+ * Implemented by the Tauri/Rust PTY bridge in Phase 2. Tests inject an in-memory
+ * runner, keeping the orchestrator fully headless.
+ */
+export interface CliProcessRunner {
+  run(spec: CliSpawnSpec, options?: CliProcessRunOptions): Promise<CliProcessResult>;
+}
+
+export interface CliTextEvent {
+  type: 'text';
+  text: string;
+  final?: boolean;
+}
+
+export interface CliMessageEvent {
+  type: 'message';
+  role: 'assistant' | 'system' | 'user' | 'tool';
+  text: string;
+  final: boolean;
+}
+
+export interface CliReasoningEvent {
+  type: 'reasoning';
+  text: string;
+}
+
+export interface CliToolCallEvent {
+  type: 'tool_call';
+  id?: string;
+  name: string;
+  arguments: string;
+}
+
+export interface CliUsageEvent {
+  type: 'usage';
+  usage: TokenUsage;
+}
+
+export interface CliErrorEvent {
+  type: 'error';
+  message: string;
+}
+
+export interface CliUnknownEvent {
+  type: 'unknown';
+  raw: unknown;
+}
+
+export type CliStreamEvent =
+  | CliTextEvent
+  | CliMessageEvent
+  | CliReasoningEvent
+  | CliToolCallEvent
+  | CliUsageEvent
+  | CliErrorEvent
+  | CliUnknownEvent;
+
+export type CliName = 'opencode' | 'codex';
+
+export interface CliAgentAdapterOptions {
+  runner: CliProcessRunner;
+  command?: string;
+  model?: string;
+  cwd?: string;
+  env?: Record<string, string>;
+  timeoutMs?: number;
+  /** Lets the user disable a CLI without removing its configuration. */
+  enabled?: boolean;
+  onEvent?: (event: CliStreamEvent) => void;
+}
+
+export interface CliAgentAdapter extends LLMProviderAdapter {
+  readonly cliName: CliName;
+  buildRunSpec(request: Parameters<LLMProviderAdapter['complete']>[0]): CliSpawnSpec;
+  buildLoginSpec(): CliSpawnSpec;
+  parseEventLine(line: string): CliStreamEvent | null;
+}

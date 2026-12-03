@@ -1,0 +1,163 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  ALL_PRESETS,
+  DEFAULT_FALLBACK_CHAIN,
+  FallbackChain,
+  FREE_CLOUD_PRESETS,
+  OpenRouterAdapter,
+  PresetRegistry,
+  createAdapterFromPreset,
+  defaultPresetRegistry,
+  getPreset,
+} from '../src/index.js';
+
+const EXPECTED_FREE_CLOUD_IDS = [
+  'openrouter',
+  'github-models',
+  'huggingface',
+  'google-ai-studio',
+  'cerebras',
+  'groq',
+  'nvidia-nim',
+  'mistral',
+  'cloudflare-workers-ai',
+  'cohere',
+  'deepseek',
+];
+
+describe('curated provider presets', () => {
+  it('ships exactly the 11 required cloud free-tier presets', () => {
+    expect(FREE_CLOUD_PRESETS.map((preset) => preset.id)).toEqual(EXPECTED_FREE_CLOUD_IDS);
+    expect(FREE_CLOUD_PRESETS).toHaveLength(11);
+
+    for (const preset of FREE_CLOUD_PRESETS) {
+      expect(preset.transport).toBe('openai-compatible');
+      expect(preset.baseUrl).toMatch(/^https:\/\//);
+      expect(preset.defaultModel.length).toBeGreaterThan(0);
+      expect(preset.envVars.length).toBeGreaterThan(0);
+      expect(preset.docsUrl).toMatch(/^https:\/\//);
+      expect(preset.capabilities.tools).toBe(true);
+    }
+  });
+
+  it('includes CLI, local, paid and free-credit presets with unique ids', () => {
+    const ids = ALL_PRESETS.map((preset) => preset.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toEqual(expect.arrayContaining(['opencode-cli', 'codex-cli', 'ollama', 'openai']));
+    expect(ids).toEqual(expect.arrayContaining(['sambanova', 'together']));
+
+    const opencode = getPreset('opencode-cli');
+    expect(opencode).toMatchObject({
+      kind: 'cli',
+      transport: 'cli',
+      requiresApiKey: false,
+      freeTier: { available: true },
+      cli: { command: 'opencode', runArgs: ['run', '--format', 'json'] },
+    });
+    const codex = getPreset('codex-cli');
+    expect(codex).toMatchObject({
+      kind: 'cli',
+      requiresApiKey: false,
+      cli: { command: 'codex', loginArgs: ['login', '--device-auth'] },
+    });
+    expect(getPreset('ollama')).toMatchObject({
+      kind: 'local',
+      requiresApiKey: false,
+      baseUrl: 'http://localhost:11434/v1',
+    });
+    expect(getPreset('cloudflare-workers-ai')?.requiresAccountId).toBe(true);
+  });
+
+  it('keeps the default fallback chain resolvable in priority order', () => {
+    const chain = new FallbackChain();
+    expect(chain.ids).toEqual([...DEFAULT_FALLBACK_CHAIN]);
+    for (const providerId of chain.ids) {
+      expect(defaultPresetRegistry.has(providerId)).toBe(true);
+    }
+    expect(chain.ids.slice(0, 5)).toEqual([
+      'openrouter',
+      'google-ai-studio',
+      'cerebras',
+      'groq',
+      'github-models',
+    ]);
+    expect(chain.ids).toContain('opencode-cli');
+    expect(chain.ids).toContain('codex-cli');
+    expect(chain.ids).toContain('ollama');
+  });
+
+  it('exposes tier and free-cloud registry views', () => {
+    const registry = new PresetRegistry();
+    expect(registry.list()).toHaveLength(ALL_PRESETS.length);
+    expect(registry.freeCloud()).toHaveLength(11);
+    expect(registry.byTier(1)).toHaveLength(3);
+    expect(registry.byTier(2).length).toBeGreaterThanOrEqual(8);
+    expect(registry.cli().map((preset) => preset.id)).toEqual(['opencode-cli', 'codex-cli']);
+    expect(() => registry.require('missing-provider')).toThrow(/Unknown provider preset/);
+  });
+});
+
+describe('adapter factory', () => {
+  it('builds an OpenRouter adapter from a preset and env credentials', () => {
+    const preset = getPreset('openrouter')!;
+    const adapter = createAdapterFromPreset(preset, {
+      apiKey: 'or-key',
+      fetchImpl: vi.fn() as unknown as typeof fetch,
+    });
+    expect(adapter).toBeInstanceOf(OpenRouterAdapter);
+    expect(adapter.isConfigured()).toBe(true);
+
+    const envAdapter = createAdapterFromPreset(preset, { env: { OPENROUTER_API_KEY: 'env-key' } });
+    expect(envAdapter.isConfigured()).toBe(true);
+
+    const unconfigured = createAdapterFromPreset(preset, { env: {} });
+    expect(unconfigured.isConfigured()).toBe(false);
+  });
+
+  it('resolves provider-specific environment variables', () => {
+    const gemini = createAdapterFromPreset(getPreset('google-ai-studio')!, {
+      env: { GEMINI_API_KEY: 'gemini-key' },
+    });
+    expect(gemini.isConfigured()).toBe(true);
+
+    const github = createAdapterFromPreset(getPreset('github-models')!, {
+      env: { GITHUB_TOKEN: 'gh-token' },
+    });
+    expect(github.isConfigured()).toBe(true);
+  });
+
+  it('builds local Ollama without an API key', () => {
+    const ollama = createAdapterFromPreset(getPreset('ollama')!, { env: {} });
+    expect(ollama.isConfigured()).toBe(true);
+  });
+
+  it('requires an account id for Cloudflare and a base URL for custom endpoints', () => {
+    const cloudflare = getPreset('cloudflare-workers-ai')!;
+    const missingAccount = createAdapterFromPreset(cloudflare, { apiKey: 'cf', env: {} });
+    expect(missingAccount.isConfigured()).toBe(false);
+
+    const configured = createAdapterFromPreset(cloudflare, {
+      apiKey: 'cf',
+      accountId: 'account_1',
+      env: {},
+    });
+    expect(configured.isConfigured()).toBe(true);
+
+    const fromEnv = createAdapterFromPreset(cloudflare, {
+      env: { CLOUDFLARE_API_TOKEN: 'cf', CLOUDFLARE_ACCOUNT_ID: 'account_env' },
+    });
+    expect(fromEnv.isConfigured()).toBe(true);
+
+    expect(() => createAdapterFromPreset(getPreset('custom')!, { env: {} })).toThrow(/baseUrl/);
+    const custom = createAdapterFromPreset(getPreset('custom')!, {
+      baseUrl: 'https://my-endpoint.test/v1',
+      apiKey: 'custom-key',
+      env: {},
+    });
+    expect(custom.isConfigured()).toBe(true);
+  });
+
+  it('rejects CLI presets in the cloud factory', () => {
+    expect(() => createAdapterFromPreset(getPreset('opencode-cli')!, { env: {} })).toThrow(/CLI/);
+  });
+});

@@ -1,0 +1,238 @@
+import { describe, expect, it } from 'vitest';
+import {
+  bridgeCommandSchema,
+  bridgeEventSchema,
+  handoffSnapshotSchema,
+  pairingPayloadSchema,
+  patchDecisionSchema,
+  pendingPatchSchema,
+  permissionRequestSchema,
+  providerStatusSchema,
+  summarizePatch,
+  type PendingPatch,
+} from '../src/index.js';
+
+const now = '2026-01-15T10:00:00.000Z';
+
+function makePatch(overrides: Partial<PendingPatch> = {}): PendingPatch {
+  return {
+    id: 'patch_1',
+    taskId: 'task_1',
+    filePath: 'src/index.ts',
+    changeType: 'modified',
+    status: 'pending',
+    additions: 1,
+    deletions: 1,
+    hunks: [
+      {
+        id: 'hunk_1',
+        header: '@@ -1,2 +1,2 @@',
+        oldStart: 1,
+        oldLines: 2,
+        newStart: 1,
+        newLines: 2,
+        lines: [
+          { type: 'context', content: 'const a = 1;', oldLineNumber: 1, newLineNumber: 1 },
+          { type: 'addition', content: 'const b = 2;', oldLineNumber: null, newLineNumber: 2 },
+        ],
+      },
+    ],
+    unifiedDiff: '@@ -1,2 +1,2 @@\n const a = 1;\n+const b = 2;',
+    generatedByModel: 'qwen3-coder:free',
+    timestamp: now,
+    ...overrides,
+  };
+}
+
+describe('pending patch protocol', () => {
+  it('parses a well-formed patch and summarizes it', () => {
+    const patch = pendingPatchSchema.parse(makePatch());
+    expect(patch.status).toBe('pending');
+    expect(summarizePatch(patch)).toMatchObject({
+      id: 'patch_1',
+      filePath: 'src/index.ts',
+      additions: 1,
+      deletions: 1,
+    });
+  });
+
+  it('rejects invalid statuses and negative counters', () => {
+    expect(() => pendingPatchSchema.parse(makePatch({ status: 'applied' as never }))).toThrow();
+    expect(() => pendingPatchSchema.parse(makePatch({ additions: -1 }))).toThrow();
+  });
+
+  it('parses approve/deny decisions with optional reason', () => {
+    expect(
+      patchDecisionSchema.parse({ patchId: 'patch_1', decision: 'denied', reason: 'unsafe' }),
+    ).toEqual({
+      patchId: 'patch_1',
+      decision: 'denied',
+      reason: 'unsafe',
+    });
+  });
+});
+
+describe('handoff protocol', () => {
+  it('accepts a complete snapshot', () => {
+    const snapshot = handoffSnapshotSchema.parse({
+      version: 1,
+      taskId: 'task_1',
+      goal: 'Fix the login redirect loop',
+      constraints: ['Do not change public APIs'],
+      repository: {
+        workspaceName: 'vektoris',
+        rootPath: '/workspace/vektoris',
+        branch: 'fix/login-loop',
+        fileTree: ['src/index.ts', 'src/auth.ts'],
+        totalFiles: 2,
+        truncated: false,
+      },
+      modifiedFiles: [
+        { filePath: 'src/auth.ts', changeType: 'modified', additions: 4, deletions: 1 },
+      ],
+      stagedPatches: [makePatch()],
+      history: [{ role: 'user', content: 'Please fix the redirect' }],
+      pendingInstructions: ['Run the auth tests'],
+      lastProviderId: 'openrouter',
+      reason: 'rate_limited',
+      lastError: 'HTTP 429',
+      attempt: 1,
+      createdAt: now,
+    });
+
+    expect(snapshot.stagedPatches).toHaveLength(1);
+    expect(snapshot.reason).toBe('rate_limited');
+  });
+
+  it('rejects a snapshot without a goal or with an unknown reason', () => {
+    expect(() =>
+      handoffSnapshotSchema.parse({
+        version: 1,
+        taskId: 'task_1',
+        goal: '',
+        constraints: [],
+        repository: {
+          workspaceName: 'w',
+          rootPath: '/w',
+          fileTree: [],
+          totalFiles: 0,
+        },
+        modifiedFiles: [],
+        stagedPatches: [],
+        history: [],
+        pendingInstructions: [],
+        lastProviderId: null,
+        reason: 'rate_limited',
+        attempt: 0,
+        createdAt: now,
+      }),
+    ).toThrow();
+
+    expect(() =>
+      handoffSnapshotSchema.parse({
+        version: 1,
+        taskId: 'task_1',
+        goal: 'goal',
+        constraints: [],
+        repository: {
+          workspaceName: 'w',
+          rootPath: '/w',
+          fileTree: [],
+          totalFiles: 0,
+        },
+        modifiedFiles: [],
+        stagedPatches: [],
+        history: [],
+        pendingInstructions: [],
+        lastProviderId: null,
+        reason: 'meteor_strike',
+        attempt: 0,
+        createdAt: now,
+      }),
+    ).toThrow();
+  });
+});
+
+describe('bridge protocol', () => {
+  it('parses prompts, approvals, denials and interrupts', () => {
+    expect(bridgeCommandSchema.parse({ type: 'prompt', prompt: 'Add tests' })).toMatchObject({
+      type: 'prompt',
+      prompt: 'Add tests',
+    });
+    expect(bridgeCommandSchema.parse({ type: 'approve_patch', patchId: 'patch_1' }).type).toBe(
+      'approve_patch',
+    );
+    expect(
+      bridgeCommandSchema.parse({ type: 'deny_patch', patchId: 'patch_1', reason: 'no' }).type,
+    ).toBe('deny_patch');
+    expect(bridgeCommandSchema.parse({ type: 'interrupt', taskId: 'task_1' }).type).toBe(
+      'interrupt',
+    );
+  });
+
+  it('rejects unknown commands and empty prompts', () => {
+    expect(() => bridgeCommandSchema.parse({ type: 'write_file', path: 'x' })).toThrow();
+    expect(() => bridgeCommandSchema.parse({ type: 'prompt', prompt: '  ' })).toThrow();
+  });
+
+  it('parses server events and provider status', () => {
+    const status = providerStatusSchema.parse({
+      providerId: 'groq',
+      kind: 'cloud',
+      state: 'healthy',
+      consecutiveFailures: 0,
+      updatedAt: now,
+    });
+    expect(status.state).toBe('healthy');
+
+    const event = bridgeEventSchema.parse({
+      type: 'agent_status',
+      taskId: 'task_1',
+      status: 'running',
+      providerId: 'groq',
+      updatedAt: now,
+    });
+    expect(event.type).toBe('agent_status');
+  });
+
+  it('parses permission requests for patch approval', () => {
+    const request = permissionRequestSchema.parse({
+      id: 'permission_1',
+      taskId: 'task_1',
+      kind: 'patch_approval',
+      patchId: 'patch_1',
+      filePath: 'src/index.ts',
+      requestedByModel: 'qwen3-coder:free',
+      createdAt: now,
+    });
+    const event = bridgeEventSchema.parse({ type: 'permission_request', request });
+    expect(event.type).toBe('permission_request');
+    if (event.type === 'permission_request') {
+      expect(event.request.patchId).toBe('patch_1');
+    }
+  });
+
+  it('validates QR pairing payload bounds', () => {
+    expect(
+      pairingPayloadSchema.parse({
+        version: 1,
+        ip: '192.168.1.10',
+        port: 4310,
+        sessionToken: 'token',
+        workspaceName: 'vektoris',
+        expiresAt: now,
+      }).port,
+    ).toBe(4310);
+
+    expect(() =>
+      pairingPayloadSchema.parse({
+        version: 1,
+        ip: '192.168.1.10',
+        port: 70000,
+        sessionToken: 'token',
+        workspaceName: 'vektoris',
+        expiresAt: now,
+      }),
+    ).toThrow();
+  });
+});

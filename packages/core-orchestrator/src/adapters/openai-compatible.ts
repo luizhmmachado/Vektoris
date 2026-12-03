@@ -1,0 +1,382 @@
+import type { ChatMessage, TokenUsage } from '@vektoris/shared-protocol';
+import { systemClock, type Clock } from '../clock.js';
+import { resolveEnvValue, type EnvRecord } from '../env.js';
+import {
+  ProviderFailure,
+  classifyHttpStatus,
+  detectLimitText,
+  parseRetryAfter,
+} from '../errors.js';
+import {
+  DEFAULT_CAPABILITIES,
+  type AdapterContext,
+  type CompletionRequest,
+  type CompletionResult,
+  type FinishReason,
+  type LLMProviderAdapter,
+  type ModelInfo,
+  type ProviderCapabilities,
+  type ProviderKind,
+  type ToolCallResult,
+} from '../types.js';
+import { mapRemoteModels, type RemoteModelPayload } from './model-utils.js';
+
+export interface OpenAiCompatibleAdapterConfig {
+  id: string;
+  displayName: string;
+  baseUrl: string;
+  defaultModel: string;
+  kind?: ProviderKind;
+  apiKey?: string;
+  envVars?: readonly string[];
+  requiresApiKey?: boolean;
+  requiresAccountId?: boolean;
+  accountId?: string;
+  capabilities?: Partial<ProviderCapabilities>;
+  extraHeaders?: Record<string, string>;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+  clock?: Clock;
+  env?: EnvRecord;
+}
+
+interface OpenAiToolCallPayload {
+  id?: string;
+  function?: {
+    name?: string;
+    arguments?: string;
+  };
+}
+
+interface OpenAiChatPayload {
+  model?: string;
+  choices?: Array<{
+    message?: {
+      content?: unknown;
+      tool_calls?: OpenAiToolCallPayload[];
+    };
+    finish_reason?: string;
+  }>;
+  usage?: {
+    prompt_tokens?: number;
+    completion_tokens?: number;
+    total_tokens?: number;
+  };
+}
+
+const DEFAULT_TIMEOUT_MS = 120_000;
+
+function normalizeContent(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (typeof part === 'string') return part;
+        if (part && typeof part === 'object' && 'text' in part) {
+          const text = (part as { text?: unknown }).text;
+          return typeof text === 'string' ? text : '';
+        }
+        return '';
+      })
+      .join('');
+  }
+  return '';
+}
+
+function mapFinishReason(reason: string | undefined): FinishReason {
+  switch (reason) {
+    case 'length':
+      return 'length';
+    case 'tool_calls':
+    case 'function_call':
+      return 'tool_calls';
+    case 'content_filter':
+      return 'content_filter';
+    case 'stop':
+    default:
+      return 'stop';
+  }
+}
+
+function mapUsage(usage: OpenAiChatPayload['usage']): TokenUsage {
+  const promptTokens = usage?.prompt_tokens ?? 0;
+  const completionTokens = usage?.completion_tokens ?? 0;
+  return {
+    promptTokens,
+    completionTokens,
+    totalTokens: usage?.total_tokens ?? promptTokens + completionTokens,
+  };
+}
+
+function toWireMessage(message: ChatMessage): Record<string, unknown> {
+  const wire: Record<string, unknown> = { role: message.role };
+  if (message.content !== undefined) wire.content = message.content;
+  if (message.name !== undefined) wire.name = message.name;
+  if (message.toolCallId !== undefined) wire.tool_call_id = message.toolCallId;
+  if (message.toolCalls !== undefined && message.toolCalls.length > 0) {
+    wire.tool_calls = message.toolCalls;
+  }
+  return wire;
+}
+
+export function buildChatCompletionsBody(
+  request: CompletionRequest,
+  defaultModel: string,
+): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    model: request.model ?? defaultModel,
+    messages: request.messages.map(toWireMessage),
+    stream: false,
+  };
+  if (request.temperature !== undefined) body.temperature = request.temperature;
+  if (request.maxTokens !== undefined) body.max_tokens = request.maxTokens;
+  if (request.responseFormat !== undefined) {
+    body.response_format = { type: request.responseFormat };
+  }
+  if (request.tools !== undefined && request.tools.length > 0) {
+    body.tools = request.tools.map((tool) => ({
+      type: 'function',
+      function: {
+        name: tool.name,
+        ...(tool.description === undefined ? {} : { description: tool.description }),
+        parameters: tool.parameters,
+      },
+    }));
+  }
+  return body;
+}
+
+export class OpenAiCompatibleAdapter implements LLMProviderAdapter {
+  readonly id: string;
+  readonly displayName: string;
+  readonly kind: ProviderKind;
+  readonly capabilities: ProviderCapabilities;
+
+  protected readonly baseUrl: string;
+  protected readonly defaultModel: string;
+  protected readonly apiKey?: string;
+  protected readonly accountId?: string;
+  protected readonly requiresApiKey: boolean;
+  protected readonly requiresAccountId: boolean;
+  protected readonly extraHeaders: Record<string, string>;
+  protected readonly timeoutMs: number;
+  protected readonly fetchImpl: typeof fetch;
+  protected readonly clock: Clock;
+
+  constructor(config: OpenAiCompatibleAdapterConfig) {
+    this.id = config.id;
+    this.displayName = config.displayName;
+    this.kind = config.kind ?? 'cloud';
+    this.baseUrl = config.baseUrl.trim();
+    this.defaultModel = config.defaultModel;
+    this.apiKey =
+      config.apiKey ??
+      (config.envVars === undefined ? undefined : resolveEnvValue(config.envVars, config.env));
+    this.accountId = config.accountId;
+    this.requiresApiKey = config.requiresApiKey ?? true;
+    this.requiresAccountId = config.requiresAccountId ?? false;
+    this.extraHeaders = config.extraHeaders ?? {};
+    this.timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.fetchImpl = config.fetchImpl ?? globalThis.fetch;
+    this.clock = config.clock ?? systemClock;
+    this.capabilities = { ...DEFAULT_CAPABILITIES, ...config.capabilities };
+  }
+
+  isConfigured(): boolean {
+    if (this.baseUrl.length === 0) return false;
+    if (this.requiresApiKey && !this.apiKey) return false;
+    if (this.requiresAccountId && !this.accountId) return false;
+    return true;
+  }
+
+  protected resolveBaseUrl(context?: AdapterContext): string {
+    const raw = (context?.baseUrl ?? this.baseUrl).replace(/\/+$/, '');
+    const accountId = context?.accountId ?? this.accountId;
+    const resolved = raw.replaceAll('{accountId}', encodeURIComponent(accountId ?? ''));
+    if (resolved.includes('{accountId}')) {
+      throw new ProviderFailure('authentication', `${this.displayName} requires an account id`, {
+        providerId: this.id,
+      });
+    }
+    return resolved;
+  }
+
+  protected resolveApiKey(context?: AdapterContext): string | undefined {
+    return context?.apiKey ?? this.apiKey;
+  }
+
+  protected buildHeaders(context?: AdapterContext): Record<string, string> {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...this.extraHeaders,
+    };
+    const key = this.resolveApiKey(context);
+    if (key) headers.Authorization = `Bearer ${key}`;
+    return headers;
+  }
+
+  private failureFromResponse(status: number, bodyText: string): ProviderFailure {
+    const detected = detectLimitText(bodyText);
+    const kind = detected?.kind ?? classifyHttpStatus(status);
+    const retryAfterMs = detected?.retryAfterMs;
+    const excerpt = bodyText.length > 1_500 ? `${bodyText.slice(0, 1_500)}…` : bodyText;
+    return new ProviderFailure(
+      kind,
+      `${this.displayName} returned HTTP ${status}${excerpt ? `: ${excerpt}` : ''}`,
+      {
+        providerId: this.id,
+        statusCode: status,
+        ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+        details: excerpt,
+      },
+    );
+  }
+
+  async complete(request: CompletionRequest, context?: AdapterContext): Promise<CompletionResult> {
+    if (!this.isConfigured()) {
+      throw new ProviderFailure('authentication', `${this.displayName} is not configured`, {
+        providerId: this.id,
+      });
+    }
+
+    const controller = new AbortController();
+    let timedOut = false;
+    const timeoutHandle = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, this.timeoutMs);
+    const externalSignal = context?.signal;
+    const onExternalAbort = () => controller.abort();
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+
+    const body = buildChatCompletionsBody(request, this.defaultModel);
+    const url = `${this.resolveBaseUrl(context)}/chat/completions`;
+
+    try {
+      let response: Response;
+      try {
+        response = await this.fetchImpl(url, {
+          method: 'POST',
+          headers: this.buildHeaders(context),
+          body: JSON.stringify(body),
+          signal: controller.signal,
+        });
+      } catch (error) {
+        if (externalSignal?.aborted) {
+          throw new ProviderFailure('timeout', `${this.displayName} request was cancelled`, {
+            providerId: this.id,
+            cause: error,
+          });
+        }
+        if (timedOut) {
+          throw new ProviderFailure(
+            'timeout',
+            `${this.displayName} timed out after ${this.timeoutMs}ms`,
+            { providerId: this.id, cause: error },
+          );
+        }
+        throw new ProviderFailure(
+          'unavailable',
+          `${this.displayName} network error: ${error instanceof Error ? error.message : String(error)}`,
+          { providerId: this.id, cause: error },
+        );
+      }
+
+      let bodyText: string;
+      try {
+        bodyText = await response.text();
+      } catch (error) {
+        throw new ProviderFailure('unavailable', `${this.displayName} dropped the response`, {
+          providerId: this.id,
+          cause: error,
+        });
+      }
+
+      if (!response.ok) {
+        const failure = this.failureFromResponse(response.status, bodyText);
+        const headerRetryMs = parseRetryAfter(
+          response.headers.get('retry-after'),
+          this.clock.now(),
+        );
+        const millisecondRetry = Number(response.headers.get('retry-after-ms'));
+        const combinedRetry =
+          failure.retryAfterMs ??
+          headerRetryMs ??
+          (Number.isFinite(millisecondRetry) && millisecondRetry > 0
+            ? millisecondRetry
+            : undefined);
+        throw new ProviderFailure(failure.kind, failure.message, {
+          providerId: this.id,
+          statusCode: response.status,
+          ...(combinedRetry === undefined ? {} : { retryAfterMs: combinedRetry }),
+          details: failure.details,
+        });
+      }
+
+      let payload: OpenAiChatPayload;
+      try {
+        payload = JSON.parse(bodyText) as OpenAiChatPayload;
+      } catch (error) {
+        throw new ProviderFailure('unknown', `${this.displayName} returned invalid JSON`, {
+          providerId: this.id,
+          cause: error,
+          details: bodyText.slice(0, 1_000),
+        });
+      }
+
+      const choice = payload.choices?.[0];
+      if (!choice) {
+        throw new ProviderFailure('unknown', `${this.displayName} returned no choices`, {
+          providerId: this.id,
+          details: bodyText.slice(0, 1_000),
+        });
+      }
+
+      const toolCalls: ToolCallResult[] = (choice.message?.tool_calls ?? []).map((call, index) => ({
+        id: call.id ?? `call_${index}`,
+        name: call.function?.name ?? 'unknown',
+        arguments: call.function?.arguments ?? '{}',
+      }));
+
+      return {
+        providerId: this.id,
+        model: payload.model ?? request.model ?? this.defaultModel,
+        content: normalizeContent(choice.message?.content),
+        toolCalls,
+        finishReason: mapFinishReason(choice.finish_reason),
+        usage: mapUsage(payload.usage),
+        raw: payload,
+      };
+    } finally {
+      clearTimeout(timeoutHandle);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
+    }
+  }
+
+  async listModels(context?: AdapterContext): Promise<ModelInfo[]> {
+    const controller = new AbortController();
+    const timeoutHandle = setTimeout(() => controller.abort(), this.timeoutMs);
+    const onExternalAbort = () => controller.abort();
+    context?.signal?.addEventListener('abort', onExternalAbort, { once: true });
+    const headers = this.buildHeaders(context);
+    delete headers['Content-Type'];
+
+    try {
+      const response = await this.fetchImpl(`${this.resolveBaseUrl(context)}/models`, {
+        method: 'GET',
+        headers,
+        signal: controller.signal,
+      });
+      const bodyText = await response.text();
+      if (!response.ok) throw this.failureFromResponse(response.status, bodyText);
+      const payload = JSON.parse(bodyText) as RemoteModelPayload;
+      return mapRemoteModels(payload.data ?? [], this.id, {
+        assumeFree: !this.requiresApiKey,
+      });
+    } finally {
+      clearTimeout(timeoutHandle);
+      context?.signal?.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}

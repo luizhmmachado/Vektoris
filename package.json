@@ -1,0 +1,31 @@
+{
+  "name": "vektoris",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Vektoris — local-first AI agent orchestrator and diff review hub",
+  "packageManager": "pnpm@12.26.0",
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=10.0.0"
+  },
+  "scripts": {
+    "build": "turbo run build",
+    "build:desktop": "pnpm --filter @vektoris/desktop build",
+    "clean": "turbo run clean && rm -rf node_modules packages/*/node_modules packages/*/dist",
+    "dev": "turbo run dev",
+    "format": "prettier --write .",
+    "providers:export": "pnpm --filter @vektoris/core-orchestrator export:presets",
+    "test": "turbo run test",
+    "test:rust": "cargo test --workspace",
+    "test:watch": "turbo run test:watch",
+    "typecheck": "turbo run typecheck",
+    "app:dev": "pnpm --filter @vektoris/desktop tauri dev",
+    "app:build": "pnpm --filter @vektoris/desktop tauri build"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "prettier": "^3.5.3",
+    "turbo": "^2.11.13",
+    "typescript": "^5.9.3"
+  }
+}

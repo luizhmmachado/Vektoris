@@ -91,38 +91,10 @@ jobs:
           path: vektoris-mobile-android-export.tar.gz
           if-no-files-found: error
 
-  mobile-android-apk:
-    name: Android APK (EAS)
-    if: ${{ secrets.EXPO_TOKEN != '' }}
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 12.26.0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - name: Build signed Android APK with EAS
-        working-directory: apps/mobile
-        env:
-          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-        run: |
-          pnpm dlx eas-cli@latest build --platform android --profile production --non-interactive --wait --json > eas-build.json
-          node -e "const fs=require('fs'); const data=JSON.parse(fs.readFileSync('eas-build.json','utf8')); const url=data[0]?.artifacts?.buildUrl || data.artifacts?.buildUrl; if(!url) throw new Error('EAS did not return an APK URL'); console.log(url); fs.writeFileSync('apk-url.txt', url);"
-          curl -L "$(cat apk-url.txt)" -o vektoris-mobile-android.apk
-      - uses: actions/upload-artifact@v4
-        with:
-          name: vektoris-mobile-apk
-          path: apps/mobile/vektoris-mobile-android.apk
-          if-no-files-found: error
-
   publish:
     name: Publish GitHub release assets
-    needs: [desktop-linux, desktop-windows, mobile-android, mobile-android-apk]
-    if: ${{ always() && needs.desktop-linux.result == 'success' && needs.desktop-windows.result == 'success' && needs.mobile-android.result == 'success' && (needs.mobile-android-apk.result == 'success' || needs.mobile-android-apk.result == 'skipped') }}
+    needs: [desktop-linux, desktop-windows, mobile-android]
+    if: ${{ always() && needs.desktop-linux.result == 'success' && needs.desktop-windows.result == 'success' && needs.mobile-android.result == 'success' }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/download-artifact@v4

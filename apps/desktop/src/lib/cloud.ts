@@ -129,6 +129,12 @@ export async function runCloudTask(payload: BootstrapPayload, prompt: string): P
       stagedPatches,
       modelByProvider,
       request: { tools, maxTokens: 8_192 },
+    }, {
+      onDelta: (delta) => {
+        if (delta.content) {
+          void api.recordTimeline('assistant', delta.content, undefined, { streaming: true });
+        }
+      },
     });
 
     if (result.completion.toolCalls.length === 0) {

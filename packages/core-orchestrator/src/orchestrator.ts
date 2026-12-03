@@ -10,7 +10,7 @@ import { FallbackChain } from './fallback-chain.js';
 import { HandoffEngine, type RepositoryContext } from './handoff.js';
 import { ProviderHealthRegistry } from './health.js';
 import { noopLogger, type Logger } from './logger.js';
-import type { CompletionRequest, CompletionResult, LLMProviderAdapter } from './types.js';
+import type { CompletionDelta, CompletionRequest, CompletionResult, LLMProviderAdapter } from './types.js';
 
 export interface OrchestratorTask {
   taskId: string;
@@ -26,6 +26,7 @@ export interface OrchestratorTask {
 
 export interface OrchestratorRunOptions {
   signal?: AbortSignal;
+  onDelta?: (delta: CompletionDelta) => void;
 }
 
 export type AttemptOutcome =
@@ -231,9 +232,13 @@ export class Orchestrator {
       const request = this.buildRequest(task, providerId, snapshot);
 
       try {
-        const completion = await adapter.complete(request, {
+        const completion = options.onDelta && adapter.completeStream
+          ? await adapter.completeStream(request, options.onDelta, {
+              ...(options.signal === undefined ? {} : { signal: options.signal }),
+            })
+          : await adapter.complete(request, {
           ...(options.signal === undefined ? {} : { signal: options.signal }),
-        });
+          });
         this.health.markHealthy(providerId);
         const successAttempt: AttemptRecord = {
           providerId,

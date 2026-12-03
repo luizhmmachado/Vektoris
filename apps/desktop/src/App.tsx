@@ -470,6 +470,8 @@ export function App() {
         onSaveCredential={handleSaveCredential}
         onDeleteCredential={handleDeleteCredential}
         onStartAuth={handleStartAuth}
+        onSaveCustomProvider={(input) => void runAction(async () => setPayload(await api.saveCustomProvider(input)))}
+        onDeleteCustomProvider={(providerId) => void runAction(async () => setPayload(await api.deleteCustomProvider(providerId)))}
         bridgeStatus={bridgeStatus}
       />
 

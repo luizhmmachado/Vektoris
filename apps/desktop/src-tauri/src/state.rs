@@ -172,6 +172,7 @@ pub struct Inner {
     pub processes: Mutex<HashMap<String, PtyControl>>,
     pub timeline: Mutex<Vec<TimelineEntry>>,
     pub recent_workspaces: Mutex<Vec<String>>,
+    pub custom_providers: Mutex<Vec<serde_json::Value>>,
     pub session_id: String,
     pub bridge: Arc<BridgeHub>,
 }
@@ -196,6 +197,7 @@ impl AppState {
             processes: Mutex::new(HashMap::new()),
             timeline: Mutex::new(Vec::new()),
             recent_workspaces: Mutex::new(load_recent_workspaces(&data_dir)),
+            custom_providers: Mutex::new(load_custom_providers(&data_dir)),
             session_id: format!("session-{}", &Uuid::new_v4().to_string()[..8]),
             data_dir,
             bridge: Arc::new(BridgeHub::new()),
@@ -297,7 +299,7 @@ impl AppState {
             .lock()
             .map_err(|error| error.to_string())?
             .clone();
-        let providers = catalog().providers.clone();
+        let providers = self.providers();
         let default_chain = catalog().default_chain.clone();
         let free_cloud_ids = catalog().free_cloud_ids.clone();
         let credential_ids = providers
@@ -361,6 +363,18 @@ impl AppState {
         fs::write(path, format!("{encoded}\n")).map_err(|error| error.to_string())
     }
 
+    pub fn providers(&self) -> Vec<serde_json::Value> {
+        let mut providers = catalog().providers.clone();
+        if let Ok(custom) = self.inner.custom_providers.lock() { providers.extend(custom.clone()); }
+        providers
+    }
+
+    pub fn persist_custom_providers(&self) -> Result<(), String> {
+        let providers = self.inner.custom_providers.lock().map_err(|error| error.to_string())?;
+        let encoded = serde_json::to_string_pretty(&*providers).map_err(|error| error.to_string())?;
+        fs::write(self.inner.data_dir.join("custom-providers.json"), format!("{encoded}\n")).map_err(|error| error.to_string())
+    }
+
     pub fn default_model_for(&self, provider_id: &str) -> Option<String> {
         catalog()
             .providers
@@ -404,4 +418,9 @@ fn load_recent_workspaces(data_dir: &Path) -> Vec<String> {
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default()
+}
+
+fn load_custom_providers(data_dir: &Path) -> Vec<serde_json::Value> {
+    fs::read_to_string(data_dir.join("custom-providers.json"))
+        .ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
 }

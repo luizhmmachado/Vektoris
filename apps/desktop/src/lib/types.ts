@@ -79,6 +79,7 @@ export interface ProviderPreset {
   freeTier: ProviderFreeTierInfo;
   docsUrl: string;
   cli?: ProviderCliInfo;
+  customType?: 'openai-compatible' | 'anthropic' | 'ollama';
 }
 
 export interface ChainEntry {

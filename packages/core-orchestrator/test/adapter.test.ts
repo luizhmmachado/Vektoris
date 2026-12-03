@@ -33,6 +33,27 @@ const messages = [
 ];
 
 describe('OpenAiCompatibleAdapter request/response mapping', () => {
+  it('streams SSE content and tool-call deltas', async () => {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"model":"stream-model","choices":[{"delta":{"content":"Hello "}}]}\n\n'));
+        controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"world"}}]}\n\n'));
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+        controller.close();
+      },
+    });
+    const fetchMock = vi.fn(async () => new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+    const deltas: string[] = [];
+    const result = await makeAdapter(fetchMock as unknown as typeof fetch).completeStream!({ messages }, (delta) => {
+      if (delta.content) deltas.push(delta.content);
+    });
+    expect(result.model).toBe('stream-model');
+    expect(result.content).toBe('Hello world');
+    expect(deltas).toEqual(['Hello ', 'world']);
+    expect(JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string).stream).toBe(true);
+  });
+
   it('builds an OpenAI-compatible chat request and normalizes the response', async () => {
     const fetchMock = vi.fn(async () =>
       jsonResponse({

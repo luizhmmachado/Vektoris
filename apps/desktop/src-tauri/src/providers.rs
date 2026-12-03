@@ -37,6 +37,12 @@ pub fn provider_display_name(provider_id: &str) -> String {
         .to_string()
 }
 
+pub fn provider_is_cli(provider_id: &str) -> bool {
+    catalog().providers.iter().any(|provider| {
+        provider["id"].as_str() == Some(provider_id) && provider["transport"].as_str() == Some("cli")
+    })
+}
+
 pub fn provider_requires_api_key(provider_id: &str) -> bool {
     catalog()
         .providers

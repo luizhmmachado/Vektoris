@@ -36,6 +36,8 @@ pub fn run() {
             commands::save_credential,
             commands::delete_credential,
             commands::get_credential,
+            commands::save_custom_provider,
+            commands::delete_custom_provider,
             commands::list_workspace_files,
             commands::read_workspace_file,
             commands::stage_unified_diff,

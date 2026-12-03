@@ -4,6 +4,7 @@ import type { ProviderPreset } from '../registry/presets.js';
 import type { LLMProviderAdapter } from '../types.js';
 import { OpenAiCompatibleAdapter } from './openai-compatible.js';
 import { OpenRouterAdapter } from './openrouter.js';
+import { AnthropicAdapter } from './anthropic.js';
 
 export interface AdapterRuntimeConfig {
   apiKey?: string;
@@ -69,6 +70,9 @@ export function createAdapterFromPreset(
 
   if (preset.id === 'openrouter') {
     return new OpenRouterAdapter(commonConfig);
+  }
+  if (preset.customType === 'anthropic') {
+    return new AnthropicAdapter(commonConfig);
   }
   return new OpenAiCompatibleAdapter(commonConfig);
 }

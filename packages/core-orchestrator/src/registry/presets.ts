@@ -31,10 +31,11 @@ export interface ProviderPreset {
   docsUrl: string;
   extraHeaders?: Record<string, string>;
   cli?: ProviderCliInfo;
+  customType?: 'openai-compatible' | 'anthropic' | 'ollama';
 }
 
 const OPENAI_COMPATIBLE_FREE_CAPS: ProviderCapabilities = {
-  streaming: false,
+  streaming: true,
   tools: true,
   structuredOutputs: true,
   jsonMode: true,

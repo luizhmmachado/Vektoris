@@ -6,12 +6,12 @@ use tauri::{AppHandle, Emitter, State};
 use uuid::Uuid;
 use vektoris_core::chain::ChainConfig;
 use vektoris_core::cli::{login_spec, run_pty, run_spec, PtyControl};
-use vektoris_core::credentials::CredentialStatus;
+use vektoris_core::credentials::{CredentialStatus, CredentialStore};
 use vektoris_core::patch::{ApplyOutcome, HunkDecision, PatchRecord, PatchStatus};
 use vektoris_core::worktree::ShadowWorktree;
 
 use crate::bridge::pairing_qr_base64;
-use crate::providers::{provider_display_name, provider_exists, provider_ids_requiring_api_key};
+use crate::providers::{provider_display_name, provider_exists, provider_ids_requiring_api_key, provider_is_cli};
 use crate::state::{
     now, AppState, BootstrapPayload, TimelineEntry, EVENT_AGENT_OUTPUT, EVENT_PATCHES,
     EVENT_STATUS, EVENT_TIMELINE, EVENT_TOAST,
@@ -304,6 +304,62 @@ pub fn get_credential(
         .map_err(|error| error.to_string())
 }
 
+#[tauri::command(rename_all = "camelCase")]
+pub fn save_custom_provider(
+    state: State<'_, AppState>,
+    display_name: String,
+    provider_type: String,
+    base_url: String,
+    model_id: String,
+) -> Result<BootstrapPayload, String> {
+    let display_name = display_name.trim();
+    let base_url = base_url.trim();
+    let model_id = model_id.trim();
+    if display_name.is_empty() || base_url.is_empty() || model_id.is_empty() {
+        return Err("display name, base URL and model ID are required".to_string());
+    }
+    if !matches!(provider_type.as_str(), "openai-compatible" | "anthropic" | "ollama") {
+        return Err("unsupported custom provider type".to_string());
+    }
+    let id = format!("custom-{}", Uuid::new_v4().simple());
+    let provider = serde_json::json!({
+        "id": id,
+        "displayName": display_name,
+        "kind": "custom",
+        "tier": 3,
+        "transport": "openai-compatible",
+        "customType": provider_type,
+        "baseUrl": base_url,
+        "defaultModel": model_id,
+        "envVars": [],
+        "requiresApiKey": true,
+        "capabilities": { "streaming": true, "tools": true, "structuredOutputs": true, "jsonMode": true },
+        "freeTier": { "available": false, "notes": "User-configured provider", "requiresCard": false },
+        "docsUrl": ""
+    });
+    state.inner.custom_providers.lock().map_err(|error| error.to_string())?.push(provider);
+    state.persist_custom_providers()?;
+    let mut chain = state.lock_chain()?.clone();
+    chain.entries.push(vektoris_core::chain::ChainEntry::new(id));
+    state.save_chain(&chain)?;
+    *state.lock_chain()? = chain;
+    state.bootstrap()
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn delete_custom_provider(state: State<'_, AppState>, provider_id: String) -> Result<BootstrapPayload, String> {
+    if !provider_id.starts_with("custom-") { return Err("only custom providers can be deleted".to_string()); }
+    state.inner.custom_providers.lock().map_err(|error| error.to_string())?.retain(|provider| provider["id"].as_str() != Some(&provider_id));
+    state.inner.credentials.delete(&provider_id).map_err(|error| error.to_string())?;
+    state.persist_custom_providers()?;
+    let mut chain = state.lock_chain()?.clone();
+    chain.entries.retain(|entry| entry.provider_id != provider_id);
+    if chain.entries.is_empty() { chain = ChainConfig::default_chain(); }
+    state.save_chain(&chain)?;
+    *state.lock_chain()? = chain;
+    state.bootstrap()
+}
+
 fn workspace_root(state: &State<'_, AppState>) -> Result<PathBuf, String> {
     let root = state.lock_workspace()?.root.clone();
     if root.as_os_str().is_empty() {
@@ -412,6 +468,10 @@ pub fn record_timeline(
     }
     push_timeline(&state, entry.clone());
     emit_timeline(&app, &entry);
+    state.inner.bridge.publish(serde_json::json!({
+        "type": "timeline_append",
+        "entry": entry,
+    }));
     Ok(entry)
 }
 
@@ -451,6 +511,14 @@ pub fn run_cli_task(
         Some(shadow_path.clone()),
     )
     .map_err(|error| error.to_string())?;
+    let fallback_cli = {
+        let chain = state.lock_chain()?;
+        let start = chain.ids().iter().position(|id| id == &provider_id).unwrap_or(0);
+        chain.entries.iter().skip(start + 1).filter(|entry| entry.enabled && provider_is_cli(&entry.provider_id)).map(|entry| {
+            let model = entry.model.clone().or_else(|| state.default_model_for(&entry.provider_id));
+            (entry.provider_id.clone(), model)
+        }).collect::<Vec<_>>()
+    };
 
     let process_id = format!("process_{}", Uuid::new_v4());
     let control = PtyControl::default();
@@ -488,9 +556,15 @@ pub fn run_cli_task(
     let task_for_thread = task_id.clone();
     let shadow_for_thread = shadow_path.clone();
     let model_for_thread = model.clone();
+    let prompt_for_thread = prompt.trim().to_string();
 
     thread::spawn(move || {
-        let output = run_pty(&spec, Some(control), |chunk, _| {
+        let mut active_provider = provider_for_thread.clone();
+        let mut active_model = model_for_thread.clone();
+        let mut active_spec = spec;
+        let mut fallback_index = 0usize;
+        let output = loop {
+            let output = run_pty(&active_spec, Some(control.clone()), |chunk, _| {
             let text = String::from_utf8_lossy(chunk).to_string();
             let _ = app_handle.emit(
                 EVENT_AGENT_OUTPUT,
@@ -500,7 +574,43 @@ pub fn run_cli_task(
                     "text": text
                 }),
             );
-        });
+            });
+            let retryable = match &output {
+                Ok(result) => cli_should_handoff(&format!("{}\n{}", result.stdout, result.stderr)),
+                Err(error) => cli_should_handoff(&error.to_string()),
+            };
+            if !retryable || fallback_index >= fallback_cli.len() { break output; }
+            let (next_provider, next_model) = fallback_cli[fallback_index].clone();
+            fallback_index += 1;
+            let snapshot = serde_json::json!({
+                "version": 1,
+                "goal": &prompt_for_thread,
+                "lastProviderId": &active_provider,
+                "nextProviderId": &next_provider,
+                "reason": "cli quota/rate-limit/auth-cap",
+                "repository": shadow_for_thread.to_string_lossy(),
+                "stagedDiff": vektoris_core::worktree::capture_diff(&shadow_for_thread).unwrap_or_default(),
+                "stagedPatches": inner.patches.lock().map(|patches| patches.list().to_vec()).unwrap_or_default(),
+            });
+            let handoff = TimelineEntry::new(&task_for_thread, "handoff", format!("Context handoff {} → {} (CLI quota/rate limit)", active_provider, next_provider))
+                .with_provider(next_provider.clone()).with_metadata(snapshot);
+            if let Ok(mut timeline) = inner.timeline.lock() { timeline.push(handoff.clone()); }
+            let _ = app_handle.emit(EVENT_TIMELINE, handoff.clone());
+            inner.bridge.publish(serde_json::json!({ "type": "timeline_append", "entry": handoff }));
+            active_provider = next_provider;
+            active_model = next_model;
+            match run_spec(&active_provider, &prompt_for_thread, active_model.as_deref(), Some(shadow_for_thread.clone())) {
+                Ok(next_spec) => active_spec = next_spec,
+                Err(error) => break Err(error),
+            }
+            if let Ok(mut workspace) = inner.workspace.lock() {
+                workspace.task.provider_id = Some(active_provider.clone());
+                workspace.task.provider_name = Some(provider_display_name(&active_provider));
+                workspace.task.model = active_model.clone();
+            }
+        };
+        let provider_for_thread = active_provider;
+        let model_for_thread = active_model;
 
         if let Ok(mut processes) = inner.processes.lock() {
             processes.remove(&process_for_thread);
@@ -605,6 +715,12 @@ pub fn run_cli_task(
     });
 
     Ok(process_id)
+}
+
+fn cli_should_handoff(text: &str) -> bool {
+    let value = text.to_ascii_lowercase();
+    ["rate limit", "quota exceeded", "usage limit", "429", "too many requests", "not logged in", "usage cap"]
+        .iter().any(|pattern| value.contains(pattern))
 }
 
 #[tauri::command(rename_all = "camelCase")]

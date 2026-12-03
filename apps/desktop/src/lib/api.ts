@@ -43,6 +43,9 @@ export const api = {
   sendProcessInput: (processId: string, data: string) => isTauri() ? invoke('send_process_input', { processId, data }) : desktopOnly(),
   cancelProcess: (processId: string) => isTauri() ? invoke('cancel_process', { processId }) : desktopOnly(),
   bridgeStatus: () => isTauri() ? invoke<BridgeStatus>('bridge_status') : desktopOnly(),
+  saveCustomProvider: (input: { displayName: string; providerType: string; baseUrl: string; modelId: string }) =>
+    isTauri() ? invoke<BootstrapPayload>('save_custom_provider', input) : desktopOnly(),
+  deleteCustomProvider: (providerId: string) => isTauri() ? invoke<BootstrapPayload>('delete_custom_provider', { providerId }) : desktopOnly(),
 };
 
 export async function onTimeline(handler: (entry: TimelineEntry) => void): Promise<UnlistenFn> {

@@ -11,6 +11,7 @@ import {
   DEFAULT_CAPABILITIES,
   type AdapterContext,
   type CompletionRequest,
+  type CompletionDelta,
   type CompletionResult,
   type FinishReason,
   type LLMProviderAdapter,
@@ -122,11 +123,12 @@ function toWireMessage(message: ChatMessage): Record<string, unknown> {
 export function buildChatCompletionsBody(
   request: CompletionRequest,
   defaultModel: string,
+  stream = false,
 ): Record<string, unknown> {
   const body: Record<string, unknown> = {
     model: request.model ?? defaultModel,
     messages: request.messages.map(toWireMessage),
-    stream: false,
+    stream,
   };
   if (request.temperature !== undefined) body.temperature = request.temperature;
   if (request.maxTokens !== undefined) body.max_tokens = request.maxTokens;
@@ -348,6 +350,121 @@ export class OpenAiCompatibleAdapter implements LLMProviderAdapter {
         usage: mapUsage(payload.usage),
         raw: payload,
       };
+    } finally {
+      clearTimeout(timeoutHandle);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
+    }
+  }
+
+  async completeStream(
+    request: CompletionRequest,
+    onDelta: (delta: CompletionDelta) => void,
+    context?: AdapterContext,
+  ): Promise<CompletionResult> {
+    if (!this.isConfigured()) {
+      throw new ProviderFailure('authentication', `${this.displayName} is not configured`, {
+        providerId: this.id,
+      });
+    }
+    const controller = new AbortController();
+    let timedOut = false;
+    const timeoutHandle = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, this.timeoutMs);
+    const externalSignal = context?.signal;
+    const onExternalAbort = () => controller.abort();
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+    try {
+      const response = await this.fetchImpl(`${this.resolveBaseUrl(context)}/chat/completions`, {
+        method: 'POST',
+        headers: this.buildHeaders(context),
+        body: JSON.stringify(buildChatCompletionsBody(request, this.defaultModel, true)),
+        signal: controller.signal,
+      }).catch((error: unknown) => {
+        throw new ProviderFailure(
+          externalSignal?.aborted || timedOut ? 'timeout' : 'unavailable',
+          `${this.displayName} streaming request failed`,
+          { providerId: this.id, cause: error },
+        );
+      });
+      if (!response.ok) {
+        const failure = this.failureFromResponse(response.status, await response.text());
+        throw failure;
+      }
+      const contentType = response.headers.get('content-type') ?? '';
+      if (!contentType.includes('text/event-stream') || !response.body) {
+        const body = await response.text();
+        const payload = JSON.parse(body) as OpenAiChatPayload;
+        const choice = payload.choices?.[0];
+        if (!choice) throw new ProviderFailure('unknown', `${this.displayName} returned no choices`, { providerId: this.id });
+        const content = normalizeContent(choice.message?.content);
+        if (content) onDelta({ content });
+        const toolCalls = (choice.message?.tool_calls ?? []).map((call, index) => ({
+          id: call.id ?? `call_${index}`,
+          name: call.function?.name ?? 'unknown',
+          arguments: call.function?.arguments ?? '{}',
+        }));
+        return {
+          providerId: this.id,
+          model: payload.model ?? request.model ?? this.defaultModel,
+          content,
+          toolCalls,
+          finishReason: mapFinishReason(choice.finish_reason),
+          usage: mapUsage(payload.usage),
+          raw: payload,
+        };
+      }
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let content = '';
+      let model = request.model ?? this.defaultModel;
+      let finishReason: FinishReason = 'stop';
+      const toolCalls = new Map<number, ToolCallResult>();
+      const consume = (line: string) => {
+        if (!line.startsWith('data:')) return;
+        const data = line.slice(5).trim();
+        if (!data || data === '[DONE]') return;
+        const payload = JSON.parse(data) as {
+          model?: string;
+          choices?: Array<{ delta?: { content?: unknown; tool_calls?: OpenAiToolCallPayload[] }; finish_reason?: string }>;
+          usage?: OpenAiChatPayload['usage'];
+        };
+        model = payload.model ?? model;
+        const choice = payload.choices?.[0];
+        if (!choice) return;
+        if (choice.finish_reason) finishReason = mapFinishReason(choice.finish_reason);
+        const deltaContent = normalizeContent(choice.delta?.content);
+        if (deltaContent) { content += deltaContent; onDelta({ content: deltaContent }); }
+        for (const [index, call] of (choice.delta?.tool_calls ?? []).entries()) {
+          const current = toolCalls.get(index) ?? { id: call.id ?? `call_${index}`, name: call.function?.name ?? 'unknown', arguments: '' };
+          if (call.id) current.id = call.id;
+          if (call.function?.name) current.name = call.function.name;
+          if (call.function?.arguments) { current.arguments += call.function.arguments; onDelta({ toolCall: { index, id: current.id, name: current.name, arguments: call.function.arguments } }); }
+          toolCalls.set(index, current);
+        }
+      };
+      while (true) {
+        const chunk = await reader.read();
+        buffer += decoder.decode(chunk.value ?? new Uint8Array(), { stream: !chunk.done });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? '';
+        lines.forEach(consume);
+        if (chunk.done) break;
+      }
+      if (buffer.trim()) consume(buffer);
+      return {
+        providerId: this.id,
+        model,
+        content,
+        toolCalls: [...toolCalls.values()],
+        finishReason,
+        usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+      };
+    } catch (error) {
+      if (error instanceof ProviderFailure) throw error;
+      throw new ProviderFailure('unavailable', `${this.displayName} streaming response failed`, { providerId: this.id, cause: error });
     } finally {
       clearTimeout(timeoutHandle);
       externalSignal?.removeEventListener('abort', onExternalAbort);

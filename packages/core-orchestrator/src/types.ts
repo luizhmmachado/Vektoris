@@ -52,6 +52,16 @@ export interface CompletionResult {
   raw?: unknown;
 }
 
+export interface CompletionDelta {
+  content?: string;
+  toolCall?: {
+    index: number;
+    id?: string;
+    name?: string;
+    arguments?: string;
+  };
+}
+
 export interface AdapterContext {
   signal?: AbortSignal;
   /** Optional per-run credential override, e.g. a key just entered in the UI. */
@@ -81,6 +91,11 @@ export interface LLMProviderAdapter {
   readonly capabilities: ProviderCapabilities;
   isConfigured(): boolean;
   complete(request: CompletionRequest, context?: AdapterContext): Promise<CompletionResult>;
+  completeStream?(
+    request: CompletionRequest,
+    onDelta: (delta: CompletionDelta) => void,
+    context?: AdapterContext,
+  ): Promise<CompletionResult>;
   listModels?(context?: AdapterContext): Promise<ModelInfo[]>;
 }
 

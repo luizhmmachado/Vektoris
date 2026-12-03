@@ -5,7 +5,7 @@ import {
   type CompletionTool,
   type ProviderPreset as OrchestratorPreset,
 } from '@vektoris/core-orchestrator';
-import type { ChatMessage } from '@vektoris/shared-protocol';
+import type { ChatMessage, PendingPatch } from '@vektoris/shared-protocol';
 import { api } from './api';
 import type { BootstrapPayload, ProviderPreset } from './types';
 
@@ -94,25 +94,28 @@ export async function runCloudTask(payload: BootstrapPayload, prompt: string): P
     },
     { role: 'user', content: prompt },
   ];
+  let stagedPatches: PendingPatch[] = [];
+
+  const orchestrator = new Orchestrator({
+    adapters,
+    chain,
+    defaultModelByProvider: Object.fromEntries(
+      cloudProviders.map((provider) => [provider.id, provider.defaultModel]),
+    ),
+    onHandoff: (event) => {
+      void api.recordTimeline(
+        'handoff',
+        `Context handoff ${event.fromProviderId ?? 'unknown'} → ${event.toProviderId ?? 'none'} (${event.reason})`,
+        event.toProviderId ?? undefined,
+        event,
+      );
+    },
+  });
 
   let iterations = 0;
   while (iterations < 8) {
     iterations += 1;
-    const result = await new Orchestrator({
-      adapters,
-      chain,
-      defaultModelByProvider: Object.fromEntries(
-        cloudProviders.map((provider) => [provider.id, provider.defaultModel]),
-      ),
-      onHandoff: (event) => {
-        void api.recordTimeline(
-          'handoff',
-          `Context handoff ${event.fromProviderId ?? 'unknown'} → ${event.toProviderId ?? 'none'} (${event.reason})`,
-          event.toProviderId ?? undefined,
-          event,
-        );
-      },
-    }).run({
+    const result = await orchestrator.run({
       taskId: payload.workspace.task.id,
       goal: prompt,
       messages,
@@ -123,6 +126,7 @@ export async function runCloudTask(payload: BootstrapPayload, prompt: string): P
         fileTree: files,
         totalFiles: files.length,
       },
+      stagedPatches,
       modelByProvider,
       request: { tools, maxTokens: 8_192 },
     });
@@ -156,6 +160,7 @@ export async function runCloudTask(payload: BootstrapPayload, prompt: string): P
         } else if (call.name === 'propose_file_edit') {
           const diff = typeof args.diff === 'string' ? args.diff : '';
           const staged = await api.stageUnifiedDiff(diff, result.providerId, result.completion.model, payload.workspace.task.id);
+          stagedPatches = [...stagedPatches, ...staged];
           output = JSON.stringify({ stagedPatchIds: staged.map((patch) => patch.id), status: 'pending_review' });
         } else {
           output = `Unknown tool: ${call.name}`;

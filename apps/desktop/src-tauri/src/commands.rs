@@ -1,0 +1,653 @@
+use std::thread;
+
+use tauri::{AppHandle, Emitter, State};
+use uuid::Uuid;
+use vektoris_core::chain::ChainConfig;
+use vektoris_core::cli::{login_spec, run_pty, run_spec, PtyControl};
+use vektoris_core::credentials::CredentialStatus;
+use vektoris_core::patch::{ApplyOutcome, HunkDecision, PatchRecord, PatchStatus};
+use vektoris_core::worktree::ShadowWorktree;
+
+use crate::bridge::pairing_qr_base64;
+use crate::providers::{provider_display_name, provider_exists, provider_ids_requiring_api_key};
+use crate::state::{
+    now, AppState, BootstrapPayload, TimelineEntry, EVENT_AGENT_OUTPUT, EVENT_PATCHES,
+    EVENT_STATUS, EVENT_TIMELINE, EVENT_TOAST,
+};
+
+fn parse_hunk_decision(value: &str) -> Result<HunkDecision, String> {
+    match value {
+        "approved" | "approve" => Ok(HunkDecision::Approved),
+        "denied" | "deny" => Ok(HunkDecision::Denied),
+        "pending" | "reset" => Ok(HunkDecision::Pending),
+        other => Err(format!("invalid hunk decision: {other}")),
+    }
+}
+
+fn parse_patch_status(value: &str) -> Result<PatchStatus, String> {
+    match value {
+        "approved" | "approve" => Ok(PatchStatus::Approved),
+        "denied" | "deny" => Ok(PatchStatus::Denied),
+        "pending" | "reset" => Ok(PatchStatus::Pending),
+        other => Err(format!("invalid patch status: {other}")),
+    }
+}
+
+fn emit_patches(app: &AppHandle, state: &AppState) {
+    if let Ok(patches) = state.lock_patches() {
+        let _ = app.emit(
+            EVENT_PATCHES,
+            serde_json::json!({ "patches": patches.list() }),
+        );
+    }
+    crate::bridge::publish_state(&state.inner.bridge, state);
+}
+
+fn emit_timeline(app: &AppHandle, entry: &TimelineEntry) {
+    let _ = app.emit(EVENT_TIMELINE, entry);
+}
+
+fn emit_status(app: &AppHandle, state: &AppState) {
+    if let Ok(workspace) = state.lock_workspace() {
+        let _ = app.emit(EVENT_STATUS, workspace.task.clone());
+    }
+}
+
+fn push_timeline(state: &AppState, entry: TimelineEntry) {
+    if let Ok(mut timeline) = state.lock_timeline() {
+        timeline.push(entry);
+    }
+    if let Ok(timeline) = state.lock_timeline() {
+        if let Some(entry) = timeline.last() {
+            state.inner.bridge.publish(serde_json::json!({
+                "type": "timeline_append",
+                "entry": entry,
+            }));
+        }
+    }
+}
+
+#[tauri::command]
+pub fn bootstrap(state: State<'_, AppState>) -> Result<BootstrapPayload, String> {
+    let needs_seed = {
+        let workspace = state.lock_workspace()?;
+        workspace.is_demo && workspace.shadow.is_none()
+    };
+    if needs_seed {
+        return state.ensure_demo();
+    }
+    state.bootstrap()
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn reset_demo(app: AppHandle, state: State<'_, AppState>) -> Result<BootstrapPayload, String> {
+    let payload = state.ensure_demo()?;
+    emit_patches(&app, &state);
+    emit_status(&app, &state);
+    if let Ok(timeline) = state.lock_timeline() {
+        if let Some(entry) = timeline.last() {
+            emit_timeline(&app, entry);
+        }
+    }
+    Ok(payload)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn open_workspace(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<BootstrapPayload, String> {
+    let payload = state.open_workspace(&path)?;
+    emit_patches(&app, &state);
+    emit_status(&app, &state);
+    let _ = app.emit(
+        EVENT_TOAST,
+        serde_json::json!({
+            "kind": "success",
+            "message": format!("Workspace opened: {}", payload.workspace.name)
+        }),
+    );
+    Ok(payload)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn list_patches(state: State<'_, AppState>) -> Result<Vec<PatchRecord>, String> {
+    Ok(state.lock_patches()?.list().to_vec())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn decide_hunk(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    patch_id: String,
+    hunk_id: String,
+    decision: String,
+) -> Result<PatchRecord, String> {
+    let decision = parse_hunk_decision(&decision)?;
+    let patch = {
+        let mut patches = state.lock_patches()?;
+        patches
+            .decide_hunk(&patch_id, &hunk_id, decision)
+            .map_err(|error| error.to_string())?
+            .clone()
+    };
+    emit_patches(&app, &state);
+    Ok(patch)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn decide_patch(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    patch_id: String,
+    decision: String,
+    reason: Option<String>,
+) -> Result<PatchRecord, String> {
+    let status = parse_patch_status(&decision)?;
+    let patch = {
+        let mut patches = state.lock_patches()?;
+        patches
+            .decide_patch(&patch_id, status, reason.as_deref())
+            .map_err(|error| error.to_string())?
+            .clone()
+    };
+
+    let task_id = state.lock_workspace()?.task.id.clone();
+    push_timeline(
+        &state,
+        TimelineEntry::new(
+            &task_id,
+            "patch",
+            match status {
+                PatchStatus::Approved => format!("Approved {}", patch.file_path),
+                PatchStatus::Denied => format!("Denied {}", patch.file_path),
+                PatchStatus::Pending => format!("Reset review for {}", patch.file_path),
+            },
+        )
+        .with_provider(
+            patch
+                .provider_id
+                .clone()
+                .unwrap_or_else(|| "local".to_string()),
+        ),
+    );
+    emit_patches(&app, &state);
+    Ok(patch)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn apply_patch(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    patch_id: String,
+) -> Result<ApplyOutcome, String> {
+    let root = state.lock_workspace()?.root.clone();
+    let outcome = {
+        let mut patches = state.lock_patches()?;
+        patches
+            .apply_patch(&patch_id, &root)
+            .map_err(|error| error.to_string())?
+    };
+
+    let task_id = state.lock_workspace()?.task.id.clone();
+    push_timeline(
+        &state,
+        TimelineEntry::new(
+            &task_id,
+            "patch",
+            format!(
+                "Approved & wrote {} ({} hunks)",
+                outcome.file_path, outcome.applied_hunks
+            ),
+        )
+        .with_metadata(serde_json::json!({
+            "patchId": outcome.patch_id,
+            "bytesWritten": outcome.bytes_written
+        })),
+    );
+
+    let remaining = state
+        .lock_patches()?
+        .list()
+        .iter()
+        .filter(|patch| patch.status == PatchStatus::Pending && patch.applied_at.is_none())
+        .count();
+    {
+        let mut workspace = state.lock_workspace()?;
+        workspace.task.status = if remaining == 0 {
+            "completed".to_string()
+        } else {
+            "waiting_for_permission".to_string()
+        };
+    }
+
+    emit_patches(&app, &state);
+    emit_status(&app, &state);
+    if let Ok(timeline) = state.lock_timeline() {
+        if let Some(entry) = timeline.last() {
+            emit_timeline(&app, entry);
+        }
+    }
+    Ok(outcome)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn apply_all(app: AppHandle, state: State<'_, AppState>) -> Result<Vec<ApplyOutcome>, String> {
+    let root = state.lock_workspace()?.root.clone();
+    let outcomes = {
+        let mut patches = state.lock_patches()?;
+        patches
+            .apply_all_approved(&root)
+            .map_err(|error| error.to_string())?
+    };
+    {
+        let mut workspace = state.lock_workspace()?;
+        workspace.task.status = "completed".to_string();
+    }
+    emit_patches(&app, &state);
+    emit_status(&app, &state);
+    Ok(outcomes)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn save_chain(state: State<'_, AppState>, chain: ChainConfig) -> Result<ChainConfig, String> {
+    state.save_chain(&chain)?;
+    *state.lock_chain()? = chain.clone();
+    Ok(chain)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn get_chain(state: State<'_, AppState>) -> Result<ChainConfig, String> {
+    Ok(state.lock_chain()?.clone())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn credential_status(state: State<'_, AppState>) -> Result<Vec<CredentialStatus>, String> {
+    state
+        .inner
+        .credentials
+        .status(&provider_ids_requiring_api_key())
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn save_credential(
+    state: State<'_, AppState>,
+    provider_id: String,
+    secret: String,
+) -> Result<Vec<CredentialStatus>, String> {
+    if !provider_exists(&provider_id) {
+        return Err(format!("unknown provider: {provider_id}"));
+    }
+    if secret.trim().is_empty() {
+        return Err("the credential must not be empty".to_string());
+    }
+    if secret.len() > 8192 {
+        return Err("the credential is too long".to_string());
+    }
+    state
+        .inner
+        .credentials
+        .set(&provider_id, secret.trim())
+        .map_err(|error| error.to_string())?;
+    credential_status(state)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn delete_credential(
+    state: State<'_, AppState>,
+    provider_id: String,
+) -> Result<Vec<CredentialStatus>, String> {
+    state
+        .inner
+        .credentials
+        .delete(&provider_id)
+        .map_err(|error| error.to_string())?;
+    credential_status(state)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn run_cli_task(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    provider_id: String,
+    prompt: String,
+) -> Result<String, String> {
+    if prompt.trim().is_empty() {
+        return Err("the prompt must not be empty".to_string());
+    }
+
+    let shadow_path = {
+        let workspace = state.lock_workspace()?;
+        workspace
+            .shadow
+            .as_ref()
+            .map(|shadow| shadow.path.clone())
+            .ok_or_else(|| "no shadow worktree is attached".to_string())?
+    };
+
+    if let Ok(shadow) = ShadowWorktree::attach(&state.lock_workspace()?.root, &shadow_path) {
+        let _ = shadow.reset();
+    }
+
+    let model = state
+        .lock_chain()?
+        .get(&provider_id)
+        .and_then(|entry| entry.model.clone())
+        .or_else(|| state.default_model_for(&provider_id));
+    let spec = run_spec(
+        &provider_id,
+        prompt.trim(),
+        model.as_deref(),
+        Some(shadow_path.clone()),
+    )
+    .map_err(|error| error.to_string())?;
+
+    let process_id = format!("process_{}", Uuid::new_v4());
+    let control = PtyControl::default();
+    state
+        .inner
+        .processes
+        .lock()
+        .map_err(|error| error.to_string())?
+        .insert(process_id.clone(), control.clone());
+
+    let task_id = state.lock_workspace()?.task.id.clone();
+    {
+        let mut workspace = state.lock_workspace()?;
+        workspace.task.status = "running".to_string();
+        workspace.task.provider_id = Some(provider_id.clone());
+        workspace.task.provider_name = Some(provider_display_name(&provider_id));
+        workspace.task.model = model.clone();
+        workspace.task.started_at = now();
+    }
+    push_timeline(
+        &state,
+        TimelineEntry::new(
+            &task_id,
+            "status",
+            format!("{} started", provider_display_name(&provider_id)),
+        )
+        .with_provider(provider_id.clone()),
+    );
+    emit_status(&app, &state);
+
+    let app_handle = app.clone();
+    let inner = state.inner.clone();
+    let provider_for_thread = provider_id.clone();
+    let process_for_thread = process_id.clone();
+    let task_for_thread = task_id.clone();
+    let shadow_for_thread = shadow_path.clone();
+    let model_for_thread = model.clone();
+
+    thread::spawn(move || {
+        let output = run_pty(&spec, Some(control), |chunk, _| {
+            let text = String::from_utf8_lossy(chunk).to_string();
+            let _ = app_handle.emit(
+                EVENT_AGENT_OUTPUT,
+                serde_json::json!({
+                    "processId": process_for_thread,
+                    "stream": "stdout",
+                    "text": text
+                }),
+            );
+        });
+
+        if let Ok(mut processes) = inner.processes.lock() {
+            processes.remove(&process_for_thread);
+        }
+
+        match output {
+            Ok(result) if result.exit_code == 0 => {
+                let diff = vektoris_core::worktree::capture_diff(&shadow_for_thread);
+                let mut staged = 0usize;
+                if let Ok(diff) = diff {
+                    if !diff.trim().is_empty() {
+                        if let Ok(mut patches) = inner.patches.lock() {
+                            if let Ok(ids) = patches.stage_unified_diff(
+                                &diff,
+                                model_for_thread.as_deref().unwrap_or("CLI agent"),
+                                Some(&provider_for_thread),
+                                Some(&task_for_thread),
+                            ) {
+                                staged = ids.len();
+                            }
+                        }
+                    }
+                }
+
+                if let Ok(mut workspace) = inner.workspace.lock() {
+                    workspace.task.status = if staged > 0 {
+                        "waiting_for_permission".to_string()
+                    } else {
+                        "completed".to_string()
+                    };
+                }
+
+                let entry = if staged > 0 {
+                    TimelineEntry::new(
+                        &task_for_thread,
+                        "patch",
+                        format!("{staged} mutations staged", staged = staged),
+                    )
+                    .with_provider(provider_for_thread.clone())
+                } else {
+                    TimelineEntry::new(
+                        &task_for_thread,
+                        "status",
+                        "CLI agent finished without file mutations",
+                    )
+                    .with_provider(provider_for_thread.clone())
+                };
+                if let Ok(mut timeline) = inner.timeline.lock() {
+                    timeline.push(entry.clone());
+                }
+                let _ = app_handle.emit(EVENT_TIMELINE, entry);
+                if let Ok(patches) = inner.patches.lock() {
+                    let _ = app_handle.emit(
+                        EVENT_PATCHES,
+                        serde_json::json!({ "patches": patches.list() }),
+                    );
+                }
+                if let Ok(workspace) = inner.workspace.lock() {
+                    let _ = app_handle.emit(EVENT_STATUS, workspace.task.clone());
+                }
+            }
+            Ok(result) => {
+                if let Ok(mut workspace) = inner.workspace.lock() {
+                    workspace.task.status = "failed".to_string();
+                }
+                let entry = TimelineEntry::new(
+                    &task_for_thread,
+                    "error",
+                    format!(
+                        "CLI agent exited with code {}: {}",
+                        result.exit_code,
+                        result.stderr.trim()
+                    ),
+                )
+                .with_provider(provider_for_thread.clone());
+                if let Ok(mut timeline) = inner.timeline.lock() {
+                    timeline.push(entry.clone());
+                }
+                let _ = app_handle.emit(EVENT_TIMELINE, entry);
+                if let Ok(workspace) = inner.workspace.lock() {
+                    let _ = app_handle.emit(EVENT_STATUS, workspace.task.clone());
+                }
+            }
+            Err(error) => {
+                if let Ok(mut workspace) = inner.workspace.lock() {
+                    workspace.task.status = "failed".to_string();
+                }
+                let entry = TimelineEntry::new(
+                    &task_for_thread,
+                    "error",
+                    format!("CLI agent failed: {error}"),
+                );
+                if let Ok(mut timeline) = inner.timeline.lock() {
+                    timeline.push(entry.clone());
+                }
+                let _ = app_handle.emit(EVENT_TIMELINE, entry);
+                if let Ok(workspace) = inner.workspace.lock() {
+                    let _ = app_handle.emit(EVENT_STATUS, workspace.task.clone());
+                }
+            }
+        }
+    });
+
+    Ok(process_id)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn start_auth_flow(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    provider_id: String,
+) -> Result<String, String> {
+    let spec = login_spec(&provider_id).map_err(|error| error.to_string())?;
+    let process_id = format!("auth_{}", Uuid::new_v4());
+    let control = PtyControl::default();
+    state
+        .inner
+        .processes
+        .lock()
+        .map_err(|error| error.to_string())?
+        .insert(process_id.clone(), control.clone());
+
+    let app_handle = app.clone();
+    let inner = state.inner.clone();
+    let process_for_thread = process_id.clone();
+    let provider_for_thread = provider_id.clone();
+    let task_id = state.lock_workspace()?.task.id.clone();
+
+    push_timeline(
+        &state,
+        TimelineEntry::new(
+            &task_id,
+            "status",
+            format!(
+                "OAuth flow started for {}",
+                provider_display_name(&provider_id)
+            ),
+        )
+        .with_provider(provider_id.clone()),
+    );
+
+    thread::spawn(move || {
+        let result = run_pty(&spec, Some(control), |chunk, _| {
+            let text = String::from_utf8_lossy(chunk).to_string();
+            let _ = app_handle.emit(
+                EVENT_AGENT_OUTPUT,
+                serde_json::json!({
+                    "processId": process_for_thread,
+                    "stream": "stdout",
+                    "text": text
+                }),
+            );
+        });
+        if let Ok(mut processes) = inner.processes.lock() {
+            processes.remove(&process_for_thread);
+        }
+        let entry = match result {
+            Ok(output) if output.exit_code == 0 => TimelineEntry::new(
+                &task_id,
+                "status",
+                format!(
+                    "{} authenticated",
+                    provider_display_name(&provider_for_thread)
+                ),
+            ),
+            Ok(output) => TimelineEntry::new(
+                &task_id,
+                "error",
+                format!(
+                    "{} login exited with code {}",
+                    provider_display_name(&provider_for_thread),
+                    output.exit_code
+                ),
+            ),
+            Err(error) => TimelineEntry::new(
+                &task_id,
+                "error",
+                format!(
+                    "{} login failed: {error}",
+                    provider_display_name(&provider_for_thread)
+                ),
+            ),
+        };
+        if let Ok(mut timeline) = inner.timeline.lock() {
+            timeline.push(entry.clone());
+        }
+        let _ = app_handle.emit(EVENT_TIMELINE, entry);
+    });
+
+    Ok(process_id)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn send_process_input(
+    state: State<'_, AppState>,
+    process_id: String,
+    data: String,
+) -> Result<(), String> {
+    let control = state
+        .inner
+        .processes
+        .lock()
+        .map_err(|error| error.to_string())?
+        .get(&process_id)
+        .cloned()
+        .ok_or_else(|| "process is not running".to_string())?;
+    control.write(&data).map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn cancel_process(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    process_id: String,
+) -> Result<(), String> {
+    let control = state
+        .inner
+        .processes
+        .lock()
+        .map_err(|error| error.to_string())?
+        .get(&process_id)
+        .cloned();
+    if let Some(control) = control {
+        control.kill();
+    }
+    let _ = app.emit(
+        EVENT_TOAST,
+        serde_json::json!({ "kind": "info", "message": "Process stopped" }),
+    );
+    Ok(())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn bridge_status(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let pairing = state
+        .inner
+        .bridge
+        .pairing()
+        .map(|value| serde_json::to_value(value).map_err(|error| error.to_string()))
+        .transpose()?;
+    Ok(serde_json::json!({
+        "running": pairing.is_some(),
+        "connectedClients": state.inner.bridge.connected_clients.load(std::sync::atomic::Ordering::Relaxed),
+        "pairing": pairing,
+        "qrDataUrl": pairing_qr_base64(&state.inner.bridge),
+    }))
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn bridge_pairing(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    state
+        .inner
+        .bridge
+        .pairing()
+        .map(|value| serde_json::to_value(value).map_err(|error| error.to_string()))
+        .transpose()?
+        .ok_or_else(|| "LAN bridge is not ready".to_string())
+}

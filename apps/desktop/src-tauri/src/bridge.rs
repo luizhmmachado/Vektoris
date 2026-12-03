@@ -1,0 +1,403 @@
+//! LAN companion bridge. The wire format intentionally mirrors
+//! `packages/shared-protocol/src/bridge.ts` and stays JSON based so a future
+//! cloud relay can reuse the same commands and events.
+
+use std::net::{IpAddr, UdpSocket};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc, Mutex, RwLock,
+};
+
+use axum::{
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        Query, State,
+    },
+    http::StatusCode,
+    response::IntoResponse,
+    routing::get,
+    Json, Router,
+};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+use chrono::{SecondsFormat, Utc};
+use qrcode::{render::svg, QrCode};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tokio::sync::broadcast;
+use uuid::Uuid;
+
+use crate::state::{now, AppState, TimelineEntry};
+use tauri::{AppHandle, Emitter};
+
+const DEFAULT_PORT: u16 = 47_921;
+const PROTOCOL_VERSION: u8 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingPayload {
+    pub version: u8,
+    pub ip: String,
+    pub port: u16,
+    pub session_token: String,
+    pub workspace_name: String,
+    pub expires_at: String,
+    pub fingerprint: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingResponse {
+    #[serde(flatten)]
+    pub payload: PairingPayload,
+    pub websocket_url: String,
+    pub qr_svg: String,
+}
+
+#[derive(Clone)]
+pub struct BridgeHub {
+    pub events: broadcast::Sender<Value>,
+    pub session_token: Arc<RwLock<String>>,
+    pub pairing: Arc<RwLock<Option<PairingResponse>>>,
+    pub connected_clients: Arc<AtomicUsize>,
+    pub server: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+}
+
+impl BridgeHub {
+    pub fn new() -> Self {
+        let (events, _) = broadcast::channel(256);
+        Self {
+            events,
+            session_token: Arc::new(RwLock::new(String::new())),
+            pairing: Arc::new(RwLock::new(None)),
+            connected_clients: Arc::new(AtomicUsize::new(0)),
+            server: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub fn publish(&self, event: Value) {
+        let _ = self.events.send(event);
+    }
+
+    pub fn pairing(&self) -> Option<PairingResponse> {
+        self.pairing.read().ok().and_then(|value| value.clone())
+    }
+
+    pub async fn start(&self, app: AppHandle, state: AppState) -> Result<PairingResponse, String> {
+        if let Some(existing) = self.pairing() {
+            return Ok(existing);
+        }
+
+        let configured_port = std::env::var("VEKTORIS_BRIDGE_PORT")
+            .ok()
+            .and_then(|value| value.parse::<u16>().ok())
+            .unwrap_or(DEFAULT_PORT);
+        let listener = tokio::net::TcpListener::bind(("0.0.0.0", configured_port))
+            .await
+            .map_err(|error| format!("could not bind LAN bridge: {error}"))?;
+        let address = listener
+            .local_addr()
+            .map_err(|error| format!("could not read bridge address: {error}"))?;
+        let ip = local_ip().unwrap_or_else(|| "127.0.0.1".to_string());
+        let token = Uuid::new_v4().to_string();
+        let workspace_name = state
+            .lock_workspace()
+            .map(|workspace| workspace.name.clone())
+            .unwrap_or_else(|_| "Vektoris workspace".to_string());
+        let expires_at =
+            (Utc::now() + chrono::Duration::hours(12)).to_rfc3339_opts(SecondsFormat::Millis, true);
+        if let Ok(mut current) = self.session_token.write() {
+            *current = token.clone();
+        }
+
+        let payload = PairingPayload {
+            version: PROTOCOL_VERSION,
+            ip: ip.clone(),
+            port: address.port(),
+            session_token: token.clone(),
+            workspace_name: workspace_name.clone(),
+            expires_at,
+            fingerprint: None,
+        };
+        let websocket_url = format!("ws://{}:{}/ws?sessionToken={}", ip, address.port(), token);
+        let qr_value = serde_json::to_string(&payload).map_err(|error| error.to_string())?;
+        let qr_svg = QrCode::new(qr_value.as_bytes())
+            .map_err(|error| error.to_string())?
+            .render::<svg::Color>()
+            .min_dimensions(320, 320)
+            .build();
+        let response = PairingResponse {
+            payload,
+            websocket_url,
+            qr_svg,
+        };
+        if let Ok(mut current) = self.pairing.write() {
+            *current = Some(response.clone());
+        }
+
+        let context = ServerContext {
+            hub: self.clone(),
+            state,
+            app,
+        };
+        let router = Router::new()
+            .route("/api/pair", get(pairing_endpoint))
+            .route("/ws", get(websocket_endpoint))
+            .with_state(context);
+        let hub = self.clone();
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+            hub.connected_clients.store(0, Ordering::Relaxed);
+        });
+        if let Ok(mut current) = self.server.lock() {
+            *current = Some(task);
+        }
+        Ok(response)
+    }
+}
+
+impl Default for BridgeHub {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Clone)]
+struct ServerContext {
+    hub: BridgeHub,
+    state: AppState,
+    app: AppHandle,
+}
+
+#[derive(Debug, Deserialize)]
+struct WsQuery {
+    #[serde(rename = "sessionToken")]
+    session_token: Option<String>,
+}
+
+async fn pairing_endpoint(State(context): State<ServerContext>) -> impl IntoResponse {
+    match context.hub.pairing() {
+        Some(pairing) => (StatusCode::OK, Json(pairing)).into_response(),
+        None => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "code": "bridge_not_started",
+                "message": "LAN bridge is not ready",
+                "retryable": true
+            })),
+        )
+            .into_response(),
+    }
+}
+
+async fn websocket_endpoint(
+    ws: WebSocketUpgrade,
+    Query(query): Query<WsQuery>,
+    State(context): State<ServerContext>,
+) -> impl IntoResponse {
+    let expected = context
+        .hub
+        .session_token
+        .read()
+        .ok()
+        .map(|value| value.clone());
+    if expected.as_deref().is_none() || query.session_token.as_deref() != expected.as_deref() {
+        return (StatusCode::UNAUTHORIZED, "invalid session token").into_response();
+    }
+    ws.on_upgrade(move |socket| websocket_session(socket, context))
+        .into_response()
+}
+
+async fn websocket_session(mut socket: WebSocket, context: ServerContext) {
+    context
+        .hub
+        .connected_clients
+        .fetch_add(1, Ordering::Relaxed);
+    let _ = socket
+        .send(Message::Text(
+            hello_event(&context.state).to_string().into(),
+        ))
+        .await;
+    let mut events = context.hub.events.subscribe();
+
+    loop {
+        tokio::select! {
+            received = socket.recv() => {
+                match received {
+                    Some(Ok(Message::Text(text))) => handle_command(&context, &mut socket, &text).await,
+                    Some(Ok(Message::Ping(payload))) => { let _ = socket.send(Message::Pong(payload)).await; }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    _ => {}
+                }
+            }
+            event = events.recv() => {
+                if let Ok(event) = event {
+                    if socket.send(Message::Text(event.to_string().into())).await.is_err() { break; }
+                }
+            }
+        }
+    }
+    context
+        .hub
+        .connected_clients
+        .fetch_sub(1, Ordering::Relaxed);
+}
+
+async fn handle_command(context: &ServerContext, socket: &mut WebSocket, raw: &str) {
+    let command: Value = match serde_json::from_str(raw) {
+        Ok(value) => value,
+        Err(error) => return send_error(socket, None, "invalid_json", &error.to_string()).await,
+    };
+    let command_type = command
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    match command_type {
+        "ping" => {
+            let sent_at = command
+                .get("sentAt")
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| "");
+            let event = json!({ "type": "pong", "sentAt": sent_at, "receivedAt": now() });
+            let _ = socket.send(Message::Text(event.to_string().into())).await;
+        }
+        "request_state" => {
+            let _ = socket
+                .send(Message::Text(
+                    hello_event(&context.state).to_string().into(),
+                ))
+                .await;
+            publish_state(&context.hub, &context.state);
+        }
+        "approve_patch" | "deny_patch" => {
+            let Some(patch_id) = command.get("patchId").and_then(Value::as_str) else {
+                return send_error(socket, None, "invalid_command", "patchId is required").await;
+            };
+            let decision = if command_type == "approve_patch" {
+                vektoris_core::patch::PatchStatus::Approved
+            } else {
+                vektoris_core::patch::PatchStatus::Denied
+            };
+            let result = context.state.lock_patches().and_then(|mut patches| {
+                patches
+                    .decide_patch(
+                        patch_id,
+                        decision,
+                        command.get("reason").and_then(Value::as_str),
+                    )
+                    .map(|patch| patch.clone())
+                    .map_err(|error| error.to_string())
+            });
+            match result {
+                Ok(patch) => {
+                    context
+                        .hub
+                        .publish(json!({ "type": "patch_updated", "patch": patch }));
+                }
+                Err(error) => send_error(socket, None, "patch_update_failed", &error).await,
+            }
+        }
+        "approve_all" => {
+            if let Ok(mut patches) = context.state.lock_patches() {
+                let ids: Vec<String> = patches
+                    .list()
+                    .iter()
+                    .filter(|patch| patch.status == vektoris_core::patch::PatchStatus::Pending)
+                    .map(|patch| patch.id.clone())
+                    .collect();
+                for id in ids {
+                    let _ = patches.decide_patch(
+                        &id,
+                        vektoris_core::patch::PatchStatus::Approved,
+                        None,
+                    );
+                }
+                publish_state(&context.hub, &context.state);
+            }
+        }
+        "prompt" => {
+            let prompt = command
+                .get("prompt")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            if prompt.is_empty() {
+                return send_error(socket, None, "invalid_command", "prompt is required").await;
+            }
+            let task_id = context
+                .state
+                .lock_workspace()
+                .map(|workspace| workspace.task.id.clone())
+                .unwrap_or_else(|_| "0000".to_string());
+            let entry = TimelineEntry::new(
+                &task_id,
+                "system",
+                format!("LAN companion prompt received: {prompt}"),
+            );
+            if let Ok(mut timeline) = context.state.lock_timeline() {
+                timeline.push(entry.clone());
+            }
+            let _ = context
+                .app
+                .emit("vektoris://bridge-prompt", json!({ "prompt": prompt }));
+            context
+                .hub
+                .publish(json!({ "type": "timeline_append", "entry": entry }));
+        }
+        _ => {
+            send_error(
+                socket,
+                None,
+                "unsupported_command",
+                "command is not supported",
+            )
+            .await
+        }
+    }
+}
+
+async fn send_error(socket: &mut WebSocket, task_id: Option<&str>, code: &str, message: &str) {
+    let event = json!({ "type": "error", "taskId": task_id, "error": { "code": code, "message": message, "retryable": false } });
+    let _ = socket.send(Message::Text(event.to_string().into())).await;
+}
+
+fn hello_event(state: &AppState) -> Value {
+    let workspace = state.lock_workspace().map(|value| value.view()).ok();
+    let patches = state
+        .lock_patches()
+        .map(|patches| patches.list().iter().map(patch_summary).collect::<Vec<_>>())
+        .unwrap_or_default();
+    json!({
+        "type": "server_hello", "protocolVersion": PROTOCOL_VERSION,
+        "workspaceName": workspace.as_ref().map(|value| value.name.clone()).unwrap_or_else(|| "Vektoris".to_string()),
+        "serverTime": now(), "providers": [], "pendingPatches": patches
+    })
+}
+
+fn patch_summary(patch: &vektoris_core::patch::PatchRecord) -> Value {
+    json!({ "id": patch.id, "filePath": patch.file_path, "changeType": patch.change_type, "status": patch.status, "additions": patch.additions, "deletions": patch.deletions, "generatedByModel": patch.generated_by_model, "providerId": patch.provider_id, "timestamp": patch.timestamp })
+}
+
+pub fn publish_state(hub: &BridgeHub, state: &AppState) {
+    let patches = state
+        .lock_patches()
+        .map(|patches| patches.list().iter().map(patch_summary).collect::<Vec<_>>())
+        .unwrap_or_default();
+    hub.publish(json!({ "type": "patches_updated", "patches": patches }));
+}
+
+fn local_ip() -> Option<String> {
+    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("8.8.8.8:80").ok()?;
+    match socket.local_addr().ok()?.ip() {
+        IpAddr::V4(ip) => Some(ip.to_string()),
+        IpAddr::V6(ip) => Some(ip.to_string()),
+    }
+}
+
+pub fn pairing_qr_base64(hub: &BridgeHub) -> Option<String> {
+    let svg = hub.pairing()?.qr_svg;
+    Some(format!(
+        "data:image/svg+xml;base64,{}",
+        BASE64.encode(svg.as_bytes())
+    ))
+}

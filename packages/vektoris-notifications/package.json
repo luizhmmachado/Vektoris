@@ -1,0 +1,9 @@
+{
+  "name": "vektoris-notifications",
+  "version": "0.0.1",
+  "private": true,
+  "main": "src/index.ts",
+  "dependencies": {
+    "expo-modules-core": "~2.2.3"
+  }
+}

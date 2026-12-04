@@ -148,8 +148,7 @@
         "minimax-m3.1-flash",
         "muse-ember",
         "qwen-3.8-flash",
-        "claude-opus-5-5",
-        "gpt-6.2-astra"
+        "claude-opus-5-5"
       ]
     },
     {

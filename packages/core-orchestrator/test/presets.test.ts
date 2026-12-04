@@ -77,7 +77,7 @@ describe('curated provider presets', () => {
       baseUrl: 'https://api.deepai.org/deepai_code',
     });
     expect(getPreset('deepai')?.models).toEqual(
-      expect.arrayContaining(['deepseek-v4.1-flash', 'claude-haiku-5-5', 'gpt-6.2-astra']),
+      expect.arrayContaining(['deepseek-v4.1-flash', 'claude-haiku-5-5', 'claude-opus-5-5']),
     );
   });
 

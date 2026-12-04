@@ -153,7 +153,6 @@ export const TIER_2_PRESETS: readonly ProviderPreset[] = [
       'muse-ember',
       'qwen-3.8-flash',
       'claude-opus-5-5',
-      'gpt-6.2-astra',
     ],
   },
   {

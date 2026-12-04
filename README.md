@@ -301,8 +301,8 @@ Twelve curated cloud free-tier routes are shipped:
 DeepAI Code uses the native `POST /deepai_code/chat/completions` endpoint with the
 `Api-Key: <key>` header (not `Authorization: Bearer`). The curated model list includes the
 free `glm-5.3-flash`, `deepseek-v4.1-flash`, `claude-haiku-5-5`, `qwen-3.8-flash` and the paid
-`claude-opus-5-5` / `gpt-6.2-astra`. Model IDs autocomplete in **Cadeia de IAs** and can be
-overridden per entry.
+`claude-opus-5-5`. Model IDs autocomplete in **Cadeia de IAs** and can be overridden per
+entry.
 
 Optional extras (not counted in the twelve): SambaNova and Together AI free-credit pools.
 

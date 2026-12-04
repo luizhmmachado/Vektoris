@@ -1,0 +1,75 @@
+import { describe, expect, it, vi } from 'vitest';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { SettingsDrawer } from './SettingsDrawer';
+import type { ChainConfig, ProviderPreset } from '../lib/types';
+
+const groq: ProviderPreset = {
+  id: 'groq',
+  displayName: 'Groq',
+  kind: 'cloud',
+  tier: 2,
+  transport: 'openai-compatible',
+  baseUrl: 'https://api.groq.com/openai/v1',
+  defaultModel: 'llama-3.3-70b-versatile',
+  envVars: ['GROQ_API_KEY'],
+  requiresApiKey: true,
+  capabilities: { streaming: true, tools: true, structuredOutputs: false, jsonMode: true },
+  freeTier: { available: true, notes: 'Generous free rate limits.', requiresCard: false },
+  docsUrl: 'https://console.groq.com/docs',
+};
+
+const cloudflare: ProviderPreset = {
+  ...groq,
+  id: 'cloudflare-workers-ai',
+  displayName: 'Cloudflare Workers AI',
+  defaultModel: '@cf/qwen/qwen2.5-coder-32b-instruct',
+  envVars: ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID'],
+  requiresAccountId: true,
+  docsUrl: 'https://developers.cloudflare.com/workers-ai',
+};
+
+const chain: ChainConfig = {
+  entries: [
+    { providerId: 'groq', enabled: true },
+    { providerId: 'cloudflare-workers-ai', enabled: true },
+  ],
+};
+
+function render(tab: 'guide' | 'credentials') {
+  return renderToStaticMarkup(
+    <SettingsDrawer
+      open
+      tab={tab}
+      providers={[groq, cloudflare]}
+      freeCloudIds={['groq', 'cloudflare-workers-ai']}
+      chain={chain}
+      credentials={[]}
+      busy={false}
+      onTab={vi.fn()}
+      onClose={vi.fn()}
+      onSaveChain={vi.fn()}
+      onSaveCredential={vi.fn()}
+      onDeleteCredential={vi.fn()}
+      onStartAuth={vi.fn()}
+      onSaveCustomProvider={vi.fn()}
+      onDeleteCustomProvider={vi.fn()}
+    />,
+  );
+}
+
+describe('SettingsDrawer guide', () => {
+  it('renders the three-step tutorial, free providers and Claude example', () => {
+    const markup = render('guide');
+    expect(markup).toContain('Conecte sua primeira IA em 3 passos');
+    expect(markup).toContain('Provedores com cota grátis');
+    expect(markup).toContain('console.anthropic.com');
+    expect(markup).toContain('Usar exemplo');
+  });
+
+  it('shows per-provider key help and a Cloudflare Account ID field', () => {
+    const markup = render('credentials');
+    expect(markup).toContain('Como obter a chave');
+    expect(markup).toContain('Account ID (Cloudflare)');
+    expect(markup).toContain('Workers AI: Read');
+  });
+});

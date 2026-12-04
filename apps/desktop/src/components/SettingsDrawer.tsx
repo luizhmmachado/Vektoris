@@ -1,7 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
+import { api } from '../lib/api';
+import {
+  CUSTOM_PROVIDER_EXAMPLES,
+  CUSTOM_PROVIDER_TIPS,
+  guideFor,
+  type CustomProviderExample,
+} from '../lib/providerGuides';
 import type { BridgeStatus, ChainConfig, CredentialStatus, ProviderPreset } from '../lib/types';
 
-export type SettingsTab = 'providers' | 'credentials' | 'runtime';
+export type SettingsTab = 'guide' | 'providers' | 'credentials' | 'runtime';
 
 interface SettingsDrawerProps {
   open: boolean;
@@ -48,8 +55,11 @@ export function SettingsDrawer({
 }: SettingsDrawerProps) {
   const [draft, setDraft] = useState<ChainConfig>(chain);
   const [secrets, setSecrets] = useState<Record<string, string>>({});
+  const [accountIds, setAccountIds] = useState<Record<string, string>>({});
   const [custom, setCustom] = useState({ displayName: '', providerType: 'openai-compatible', baseUrl: '', modelId: '' });
   const [editingCustomId, setEditingCustomId] = useState<string | undefined>();
+  const [customNotice, setCustomNotice] = useState<string | null>(null);
+  const [linkNotice, setLinkNotice] = useState<string | null>(null);
 
   useEffect(() => {
     setDraft(chain);
@@ -58,8 +68,15 @@ export function SettingsDrawer({
   useEffect(() => {
     if (!open) {
       setSecrets({});
+      setAccountIds({});
+      setLinkNotice(null);
+      setCustomNotice(null);
     }
   }, [open]);
+
+  useEffect(() => {
+    setLinkNotice(null);
+  }, [tab]);
 
   const byId = useMemo(
     () => new Map(providers.map((provider) => [provider.id, provider])),
@@ -71,6 +88,7 @@ export function SettingsDrawer({
     [credentials],
   );
   const cliProviders = providers.filter((provider) => provider.transport === 'cli');
+  const freeProviders = providers.filter((provider) => freeCloudIds.includes(provider.id));
 
   if (!open) {
     return null;
@@ -113,11 +131,46 @@ export function SettingsDrawer({
 
   const saveSecret = (providerId: string) => {
     const secret = secrets[providerId]?.trim() ?? '';
-    if (!secret) {
+    const provider = byId.get(providerId);
+    const accountId = accountIds[providerId]?.trim() ?? '';
+    if (!secret || (provider?.requiresAccountId && !accountId)) {
       return;
     }
-    onSaveCredential(providerId, secret);
+    // Cloudflare needs Account ID + token. The keyring stores one string per
+    // provider, so keep the pair together and split it when building adapters.
+    const value = provider?.requiresAccountId ? `${accountId}:${secret}` : secret;
+    onSaveCredential(providerId, value);
     setSecrets((current) => ({ ...current, [providerId]: '' }));
+    setAccountIds((current) => ({ ...current, [providerId]: '' }));
+  };
+
+  const openGuideLink = async (url: string) => {
+    setLinkNotice(null);
+    try {
+      await api.openExternal(url);
+    } catch {
+      try {
+        await navigator.clipboard.writeText(url);
+        setLinkNotice('Não foi possível abrir o navegador. Link copiado para a área de transferência.');
+      } catch {
+        setLinkNotice(`Copie este link manualmente: ${url}`);
+      }
+    }
+  };
+
+  const applyExample = (example: CustomProviderExample) => {
+    setCustom({
+      displayName: example.displayName,
+      providerType: example.providerType,
+      baseUrl: example.baseUrl,
+      modelId: example.modelId,
+    });
+    setEditingCustomId(undefined);
+    setCustomNotice(`Campos de ${example.title} preenchidos. Clique em Add provider para criar e depois salve a chave em Credenciais.`);
+    onTab('providers');
+    window.setTimeout(() => {
+      document.getElementById('custom-provider-form')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }, 60);
   };
 
   return (
@@ -142,6 +195,13 @@ export function SettingsDrawer({
         <nav className="drawer-tabs mono">
           <button
             type="button"
+            className={tab === 'guide' ? 'is-active' : ''}
+            onClick={() => onTab('guide')}
+          >
+            Guia
+          </button>
+          <button
+            type="button"
             className={tab === 'providers' ? 'is-active' : ''}
             onClick={() => onTab('providers')}
           >
@@ -164,12 +224,218 @@ export function SettingsDrawer({
         </nav>
 
         <div className="drawer-body">
+          {tab === 'guide' ? (
+            <section className="drawer-section guide">
+              <div className="guide-hero">
+                <span className="mono eyebrow">TUTORIAL</span>
+                <h3>Conecte sua primeira IA em 3 passos</h3>
+                <p>
+                  O Vektoris não pede chave na abertura. Você escolhe quais provedores quer
+                  usar, salva as chaves no keyring do sistema e monta a ordem de fallback.
+                </p>
+              </div>
+
+              <ol className="guide-steps">
+                <li>
+                  <span className="guide-step-number mono">1</span>
+                  <div>
+                    <strong>Gere a chave no site do provedor</strong>
+                    <p>
+                      Abra o link da seção <em>Provedores com cota grátis</em> abaixo,
+                      crie a conta e copie a chave. Não é preciso instalar nada.
+                    </p>
+                  </div>
+                </li>
+                <li>
+                  <span className="guide-step-number mono">2</span>
+                  <div>
+                    <strong>Salve a chave em Credenciais</strong>
+                    <p>
+                      Cole no campo do provedor e clique em Save. A chave fica no
+                      keyring do sistema e nunca volta para a interface.
+                    </p>
+                  </div>
+                </li>
+                <li>
+                  <span className="guide-step-number mono">3</span>
+                  <div>
+                    <strong>Ative e ordene na Provider chain</strong>
+                    <p>
+                      O primeiro provedor pronto atende o pedido. Se a cota acabar,
+                      o contexto da conversa é passado para o próximo automaticamente.
+                    </p>
+                  </div>
+                </li>
+              </ol>
+
+              <div className="guide-action-row">
+                <button type="button" className="action-button action-approve" onClick={() => onTab('credentials')}>
+                  Salvar uma chave
+                </button>
+                <button type="button" className="ghost-button" onClick={() => onTab('providers')}>
+                  Ver a cadeia
+                </button>
+              </div>
+
+              {linkNotice ? <p className="guide-notice mono">{linkNotice}</p> : null}
+
+              <div className="guide-section-head">
+                <h3>Provedores com cota grátis</h3>
+                <span className="badge badge-green mono">{freeProviders.length} opções</span>
+              </div>
+              <p className="drawer-copy">
+                Comece por um destes. Todos falam o protocolo OpenAI e podem ser combinados
+                na mesma cadeia.
+              </p>
+              <div className="guide-grid">
+                {freeProviders.map((provider) => {
+                  const guide = guideFor(provider);
+                  return (
+                    <article className="guide-card" key={provider.id}>
+                      <div className="guide-card-head">
+                        <strong>{provider.displayName}</strong>
+                        <span className="badge badge-green mono">GRÁTIS</span>
+                      </div>
+                      <p className="guide-card-copy">{provider.freeTier.notes}</p>
+                      {provider.freeTier.requiresCard ? (
+                        <span className="guide-warning mono">Pede cartão de crédito para ativar</span>
+                      ) : null}
+                      <div className="guide-card-actions">
+                        {guide.keyUrl ? (
+                          <button type="button" className="mini-button mini-approve" onClick={() => void openGuideLink(guide.keyUrl as string)}>
+                            Abrir página da chave ↗
+                          </button>
+                        ) : null}
+                        <button type="button" className="mini-button" onClick={() => void openGuideLink(guide.docsUrl ?? provider.docsUrl)}>
+                          Documentação ↗
+                        </button>
+                      </div>
+                      <details className="guide-details">
+                        <summary>Passo a passo</summary>
+                        <ol>
+                          {guide.steps.map((step) => <li key={step}>{step}</li>)}
+                        </ol>
+                        {provider.envVars.length ? (
+                          <p className="guide-hint mono">Variável aceita: {provider.envVars.join(', ')}</p>
+                        ) : null}
+                        {guide.note ? <p className="guide-note">{guide.note}</p> : null}
+                      </details>
+                    </article>
+                  );
+                })}
+              </div>
+
+              <div className="guide-section-head">
+                <h3>Claude, OpenAI e APIs fora da lista</h3>
+                <span className="badge mono">CUSTOM</span>
+              </div>
+              <p className="drawer-copy">
+                Se o provedor não tem preset, cadastre a Base URL e o Model ID. Os exemplos
+                abaixo preenchem o formulário para você; a chave é salva em Credenciais.
+              </p>
+              <div className="guide-grid">
+                {CUSTOM_PROVIDER_EXAMPLES.map((example) => (
+                  <article className="guide-card" key={example.id}>
+                    <div className="guide-card-head">
+                      <strong>{example.title}</strong>
+                      <span className="badge mono">PAGO</span>
+                    </div>
+                    <p className="guide-card-copy">{example.description}</p>
+                    <div className="guide-card-actions">
+                      <button type="button" className="mini-button mini-approve" onClick={() => void openGuideLink(example.keyUrl)}>
+                        Abrir página da chave ↗
+                      </button>
+                      <button type="button" className="mini-button" onClick={() => applyExample(example)}>
+                        Usar exemplo
+                      </button>
+                    </div>
+                    <details className="guide-details">
+                      <summary>Passo a passo</summary>
+                      <ol>
+                        {example.steps.map((step) => <li key={step}>{step}</li>)}
+                      </ol>
+                      <p className="guide-hint mono">Base URL: {example.baseUrl}</p>
+                      <p className="guide-hint mono">Model ID: {example.modelId}</p>
+                      {example.note ? <p className="guide-note">{example.note}</p> : null}
+                      <button type="button" className="mini-button" onClick={() => void openGuideLink(example.docsUrl)}>
+                        Documentação ↗
+                      </button>
+                    </details>
+                  </article>
+                ))}
+              </div>
+              <div className="guide-custom-help">
+                <strong>Como preencher um provedor customizado</strong>
+                <ol>
+                  {CUSTOM_PROVIDER_TIPS.map((tip) => <li key={tip}>{tip}</li>)}
+                </ol>
+              </div>
+
+              <div className="guide-section-head">
+                <h3>Agentes de terminal (CLI)</h3>
+                <span className="badge mono">OAUTH</span>
+              </div>
+              <p className="drawer-copy">
+                OpenCode e Codex usam a sessão da sua conta, não uma chave de API. O login
+                é feito uma vez e fica no diretório do próprio CLI.
+              </p>
+              <div className="guide-grid">
+                {cliProviders.map((provider) => {
+                  const guide = guideFor(provider);
+                  return (
+                    <article className="guide-card" key={provider.id}>
+                      <div className="guide-card-head">
+                        <strong>{provider.displayName}</strong>
+                        <span className="badge mono">CLI</span>
+                      </div>
+                      <p className="guide-card-copy">
+                        Comando: <span className="mono">{provider.cli?.command ?? provider.id}</span>
+                      </p>
+                      <div className="guide-card-actions">
+                        <button type="button" className="mini-button mini-approve" onClick={() => onTab('runtime')}>
+                          Ir para Runtime
+                        </button>
+                        <button type="button" className="mini-button" onClick={() => void openGuideLink(guide.docsUrl ?? provider.docsUrl)}>
+                          Documentação ↗
+                        </button>
+                      </div>
+                      <details className="guide-details">
+                        <summary>Passo a passo</summary>
+                        <ol>
+                          {guide.steps.map((step) => <li key={step}>{step}</li>)}
+                        </ol>
+                        {guide.note ? <p className="guide-note">{guide.note}</p> : null}
+                      </details>
+                    </article>
+                  );
+                })}
+              </div>
+
+              <div className="runtime-note">
+                <span className="mono eyebrow">SEGURANÇA</span>
+                <p className="drawer-copy">
+                  As chaves são gravadas no keyring do sistema (Secret Service no Linux,
+                  Keychain no macOS, Credential Manager no Windows). Se o keyring não estiver
+                  disponível, o Vektoris avisa e usa armazenamento apenas em memória.
+                </p>
+              </div>
+            </section>
+          ) : null}
           {tab === 'providers' ? (
             <section className="drawer-section">
               <p className="drawer-copy">
                 Drag-free reordering of the failover chain. The orchestrator tries providers top
                 to bottom and keeps the session context across handoffs.
               </p>
+              <div className="guide-callout">
+                <div>
+                  <strong>Primeira vez aqui?</strong>
+                  <span>O guia mostra onde gerar cada chave e como adicionar Claude ou OpenAI.</span>
+                </div>
+                <button type="button" className="mini-button mini-approve" onClick={() => onTab('guide')}>
+                  Abrir guia
+                </button>
+              </div>
               <div className="chain-list">
                 {draft.entries.map((entry, index) => {
                   const provider = byId.get(entry.providerId);
@@ -240,17 +506,38 @@ export function SettingsDrawer({
                   Save chain
                 </button>
               </div>
-              <div className="runtime-card">
-                <strong>Add custom provider</strong>
-                <input className="mono" placeholder="Display name" value={custom.displayName} onChange={(event) => setCustom({ ...custom, displayName: event.target.value })} />
-                <select className="mono" value={custom.providerType} onChange={(event) => setCustom({ ...custom, providerType: event.target.value })}>
-                  <option value="openai-compatible">OpenAI-compatible</option>
-                  <option value="anthropic">Anthropic</option>
-                  <option value="ollama">Ollama</option>
-                </select>
-                <input className="mono" placeholder="Base URL" value={custom.baseUrl} onChange={(event) => setCustom({ ...custom, baseUrl: event.target.value })} />
-                <input className="mono" placeholder="Model ID" value={custom.modelId} onChange={(event) => setCustom({ ...custom, modelId: event.target.value })} />
-                <button type="button" className="mini-button mini-approve" disabled={busy || !custom.displayName || !custom.baseUrl || !custom.modelId} onClick={() => { onSaveCustomProvider({ ...custom, ...(editingCustomId ? { id: editingCustomId } : {}) }); setCustom({ displayName: '', providerType: 'openai-compatible', baseUrl: '', modelId: '' }); setEditingCustomId(undefined); }}>{editingCustomId ? 'Save provider' : 'Add provider'}</button>
+              <div className="runtime-card custom-provider-card" id="custom-provider-form">
+                <div className="custom-provider-head">
+                  <strong>{editingCustomId ? 'Edit custom provider' : 'Add custom provider'}</strong>
+                  <span className="mono chain-meta">Base URL + Model ID + tipo de API</span>
+                </div>
+                {customNotice ? <p className="guide-notice mono">{customNotice}</p> : null}
+                <div className="custom-provider-grid">
+                  <input className="mono" placeholder="Display name (ex.: Anthropic Claude)" value={custom.displayName} onChange={(event) => setCustom({ ...custom, displayName: event.target.value })} />
+                  <select className="mono" value={custom.providerType} onChange={(event) => setCustom({ ...custom, providerType: event.target.value })}>
+                    <option value="openai-compatible">OpenAI-compatible</option>
+                    <option value="anthropic">Anthropic (Claude)</option>
+                    <option value="ollama">Ollama</option>
+                  </select>
+                  <input className="mono custom-wide" placeholder="Base URL (ex.: https://api.anthropic.com/v1)" value={custom.baseUrl} onChange={(event) => setCustom({ ...custom, baseUrl: event.target.value })} />
+                  <input className="mono custom-wide" placeholder="Model ID (ex.: claude-sonnet-4-5)" value={custom.modelId} onChange={(event) => setCustom({ ...custom, modelId: event.target.value })} />
+                </div>
+                <details className="guide-details custom-provider-help">
+                  <summary>Como preencher</summary>
+                  <ol>
+                    {CUSTOM_PROVIDER_TIPS.map((tip) => <li key={tip}>{tip}</li>)}
+                  </ol>
+                </details>
+                <div className="custom-provider-actions">
+                  <button type="button" className="mini-button mini-approve" disabled={busy || !custom.displayName || !custom.baseUrl || !custom.modelId} onClick={() => { onSaveCustomProvider({ ...custom, ...(editingCustomId ? { id: editingCustomId } : {}) }); setCustom({ displayName: '', providerType: 'openai-compatible', baseUrl: '', modelId: '' }); setEditingCustomId(undefined); setCustomNotice(null); }}>{editingCustomId ? 'Save provider' : 'Add provider'}</button>
+                  {editingCustomId ? (
+                    <button type="button" className="mini-button" onClick={() => { setEditingCustomId(undefined); setCustom({ displayName: '', providerType: 'openai-compatible', baseUrl: '', modelId: '' }); setCustomNotice(null); }}>
+                      Cancel edit
+                    </button>
+                  ) : (
+                    <button type="button" className="mini-button" onClick={() => onTab('guide')}>Ver exemplos (Claude/OpenAI)</button>
+                  )}
+                </div>
               </div>
             </section>
           ) : null}
@@ -258,9 +545,18 @@ export function SettingsDrawer({
           {tab === 'credentials' ? (
             <section className="drawer-section">
               <p className="drawer-copy">
-                Keys are written to the OS keyring when available. Secrets are never returned to
-                the interface; only the configured state is shown.
+                Cole a chave e clique em Save. Ela é gravada no keyring do sistema e nunca volta
+                para a interface; aqui só aparece o estado configurado.
               </p>
+              <div className="guide-callout">
+                <div>
+                  <strong>Não sabe onde gerar a chave?</strong>
+                  <span>Cada provedor abaixo tem o link direto e o passo a passo.</span>
+                </div>
+                <button type="button" className="mini-button" onClick={() => onTab('guide')}>
+                  Abrir guia completo
+                </button>
+              </div>
               <div className="credential-list">
                 {providers
                   .filter((provider) => provider.requiresApiKey)
@@ -272,6 +568,7 @@ export function SettingsDrawer({
                   .map((provider) => {
                     const status = credentialMap.get(provider.id);
                     const configured = status?.configured ?? false;
+                    const guide = guideFor(provider);
                     return (
                       <div className="credential-item" key={provider.id}>
                         <div className="credential-head">
@@ -285,12 +582,30 @@ export function SettingsDrawer({
                             {configured ? 'CONFIGURED' : 'MISSING'}
                           </span>
                         </div>
+                        {provider.requiresAccountId ? (
+                          <div className="account-id-row">
+                            <input
+                              type="text"
+                              autoComplete="off"
+                              className="mono"
+                              placeholder="Account ID (Cloudflare)"
+                              value={accountIds[provider.id] ?? ''}
+                              onChange={(event) =>
+                                setAccountIds((current) => ({
+                                  ...current,
+                                  [provider.id]: event.target.value,
+                                }))
+                              }
+                            />
+                            <span className="guide-warning mono">Necessário junto com o token</span>
+                          </div>
+                        ) : null}
                         <div className="credential-form">
                           <input
                             type="password"
                             autoComplete="off"
                             className="mono"
-                            placeholder="Paste API key"
+                            placeholder={provider.requiresAccountId ? 'Cole o API token' : 'Cole a chave da API'}
                             value={secrets[provider.id] ?? ''}
                             onChange={(event) =>
                               setSecrets((current) => ({
@@ -302,12 +617,12 @@ export function SettingsDrawer({
                           <button
                             type="button"
                             className="mini-button mini-approve"
-                            disabled={busy || !(secrets[provider.id] ?? '').trim()}
+                            disabled={busy || !(secrets[provider.id] ?? '').trim() || (provider.requiresAccountId && !(accountIds[provider.id] ?? '').trim())}
                             onClick={() => saveSecret(provider.id)}
                           >
                             Save
                           </button>
-                          {provider.kind === 'custom' ? <><button type="button" className="mini-button" onClick={() => { setEditingCustomId(provider.id); setCustom({ displayName: provider.displayName, providerType: provider.customType ?? 'openai-compatible', baseUrl: provider.baseUrl ?? '', modelId: provider.defaultModel }); onTab('providers'); }}>Edit</button><button type="button" className="mini-button mini-deny" onClick={() => onDeleteCustomProvider(provider.id)}>Delete provider</button></> : null}
+                          {provider.kind === 'custom' ? <><button type="button" className="mini-button" onClick={() => { setEditingCustomId(provider.id); setCustom({ displayName: provider.displayName, providerType: provider.customType ?? 'openai-compatible', baseUrl: provider.baseUrl ?? '', modelId: provider.defaultModel }); setCustomNotice(null); onTab('providers'); }}>Edit</button><button type="button" className="mini-button mini-deny" onClick={() => onDeleteCustomProvider(provider.id)}>Delete provider</button></> : null}
                           <button
                             type="button"
                             className="mini-button mini-deny"
@@ -317,10 +632,32 @@ export function SettingsDrawer({
                             Remove
                           </button>
                         </div>
+                        <details className="guide-details credential-guide">
+                          <summary>Como obter a chave</summary>
+                          <ol>
+                            {guide.steps.map((step) => <li key={step}>{step}</li>)}
+                          </ol>
+                          {provider.freeTier.notes ? (
+                            <p className="guide-note">Cota grátis: {provider.freeTier.notes}</p>
+                          ) : null}
+                          {provider.freeTier.requiresCard ? (
+                            <p className="guide-warning mono">Este provedor pode pedir cartão para liberar a cota.</p>
+                          ) : null}
+                          {guide.note ? <p className="guide-note">{guide.note}</p> : null}
+                          <div className="guide-card-actions">
+                            {guide.keyUrl ? (
+                              <button type="button" className="mini-button mini-approve" onClick={() => void openGuideLink(guide.keyUrl as string)}>
+                                Abrir página da chave ↗
+                              </button>
+                            ) : null}
+                            <button type="button" className="mini-button" onClick={() => void openGuideLink(guide.docsUrl ?? provider.docsUrl)}>
+                              Documentação ↗
+                            </button>
+                          </div>
+                        </details>
                       </div>
                     );
-                  })}
-              </div>
+                  })}              </div>
             </section>
           ) : null}
 

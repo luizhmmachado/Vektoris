@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { AgentTelemetry } from './components/AgentTelemetry';
+import { ChatPanel } from './components/ChatPanel';
 import { CommandBar } from './components/CommandBar';
 import { DiffReview } from './components/DiffReview';
 import { Inspector } from './components/Inspector';
@@ -15,15 +16,37 @@ import {
   isTauri,
   onAgentOutput,
   onBridgePrompt,
+  onChatSessions,
   onCliHandoff,
   onPatches,
+  onProcessExit,
   onStatus,
   onTimeline,
   onToast,
 } from './lib/api';
 import { findPatch, nextPatchId, selectedHunkIds, summarizePatches } from './lib/review';
-import { runCloudTask } from './lib/cloud';
-import type { BootstrapPayload, BridgeStatus, HunkDecision, ToastEvent } from './lib/types';
+import { runAgentTask } from './lib/cloud';
+import type {
+  BootstrapPayload,
+  BridgeStatus,
+  ChatSessionDetail,
+  ChatSessionSummary,
+  HunkDecision,
+  ToastEvent,
+} from './lib/types';
+
+function toSummary(detail: ChatSessionDetail): ChatSessionSummary {
+  return {
+    id: detail.id,
+    title: detail.title,
+    workspaceRoot: detail.workspaceRoot,
+    providerId: detail.providerId,
+    model: detail.model,
+    createdAt: detail.createdAt,
+    updatedAt: detail.updatedAt,
+    messageCount: detail.messageCount,
+  };
+}
 
 const MAX_TEXT_OUTPUT = 40000;
 
@@ -58,6 +81,8 @@ export function App() {
     terminalRef.current?.clear();
   }, []);
   const [processId, setProcessId] = useState<string | null>(null);
+  const processIdRef = useRef<string | null>(null);
+  processIdRef.current = processId;
   const [running, setRunning] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -65,11 +90,39 @@ export function App() {
   const [command, setCommand] = useState('');
   const [mode, setMode] = useState<'auto' | 'pinned'>('auto');
   const [bridgeStatus, setBridgeStatus] = useState<BridgeStatus | undefined>();
+  const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [session, setSession] = useState<ChatSessionDetail | null>(null);
+  const [streaming, setStreaming] = useState<{ text: string; providerId: string } | null>(null);
+  const [centerView, setCenterView] = useState<'chat' | 'review'>('chat');
+  const creatingSessionRef = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const sendRef = useRef<(prompt: string, sessionId?: string) => void>(() => undefined);
+
+  const loadSession = useCallback(async (sessionId: string) => {
+    const detail = await api.getChatSession(sessionId);
+    setSession(detail);
+    setSessions((current) =>
+      [toSummary(detail), ...current.filter((item) => item.id !== detail.id)].sort((left, right) =>
+        right.updatedAt.localeCompare(left.updatedAt),
+      ),
+    );
+    return detail;
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
       const next = await api.bootstrap();
       setPayload(next);
+      const scoped = next.sessions.filter(
+        (item) => !next.workspace.root || item.workspaceRoot === next.workspace.root,
+      );
+      setSessions(scoped);
+      setActiveSessionId((current) => {
+        if (current && scoped.some((item) => item.id === current)) return current;
+        const forWorkspace = scoped.find((item) => item.workspaceRoot === next.workspace.root);
+        return forWorkspace?.id ?? scoped[0]?.id ?? null;
+      });
       setError(null);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -79,6 +132,39 @@ export function App() {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  useEffect(() => {
+    if (!payload || sessions.length > 0 || creatingSessionRef.current) return;
+    creatingSessionRef.current = true;
+    void api
+      .createChatSession(payload.workspace.root ?? '')
+      .then((detail) => {
+        setSessions([toSummary(detail)]);
+        setSession(detail);
+        setActiveSessionId(detail.id);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        creatingSessionRef.current = false;
+      });
+  }, [payload, sessions.length]);
+
+  useEffect(() => {
+    if (!activeSessionId) {
+      setSession(null);
+      return;
+    }
+    let cancelled = false;
+    void api
+      .getChatSession(activeSessionId)
+      .then((detail) => {
+        if (!cancelled) setSession(detail);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSessionId]);
 
   useEffect(() => {
     const unlisten: Array<() => void> = [];
@@ -131,16 +217,34 @@ export function App() {
       setToast(event);
     }), () => undefined);
 
-    register(onBridgePrompt((prompt) => {
-      setCommand(prompt);
+    register(onProcessExit((event) => {
+      if (processIdRef.current === event.processId) {
+        setRunning(false);
+      }
+    }), () => undefined);
+
+    register(onChatSessions((sessions) => {
+      setSessions(sessions);
+      setActiveSessionId((current) =>
+        current && sessions.some((item) => item.id === current)
+          ? current
+          : sessions[0]?.id ?? null,
+      );
+    }), () => undefined);
+
+    register(onBridgePrompt((event) => {
+      if (event.autoDispatch) {
+        setCenterView('chat');
+        sendRef.current(event.prompt, event.sessionId);
+      } else {
+        setCommand(event.prompt);
+      }
       setToast({ kind: 'info', message: 'Prompt received from LAN companion' });
     }), () => undefined);
 
     register(onCliHandoff((handoff) => {
-      setPayload((current) => {
-        if (current) void runAction(async () => runCloudTask(current, handoff.prompt));
-        return current;
-      });
+      setCenterView('chat');
+      sendRef.current(handoff.prompt);
     }), () => undefined);
 
     return () => {
@@ -260,6 +364,14 @@ export function App() {
     });
   };
 
+  const handleProcessError = useCallback((cause: unknown) => {
+    const message = cause instanceof Error ? cause.message : String(cause);
+    if (message.includes('not running')) {
+      setRunning(false);
+    }
+    setToast({ kind: 'error', message });
+  }, []);
+
   const handleStartAuth = (providerId: string) => {
     void runAction(async () => {
       const id = await api.startAuthFlow(providerId);
@@ -270,50 +382,160 @@ export function App() {
     });
   };
 
+  const handleSelectSession = (sessionId: string) => {
+    setActiveSessionId(sessionId);
+    setCenterView('chat');
+  };
+
+  const handleNewSession = () => {
+    if (!payload) {
+      return;
+    }
+    void api
+      .createChatSession(payload.workspace.root ?? '')
+      .then((detail) => {
+        setSessions((current) => [toSummary(detail), ...current]);
+        setSession(detail);
+        setActiveSessionId(detail.id);
+        setCenterView('chat');
+        setToast({ kind: 'info', message: 'Nova conversa criada' });
+      })
+      .catch(handleProcessError);
+  };
+
+  const handleDeleteSession = (sessionId: string) => {
+    if (!window.confirm('Excluir esta conversa e todo o histórico dela?')) {
+      return;
+    }
+    void api
+      .deleteChatSession(sessionId)
+      .then(() => {
+        const remaining = sessions.filter((item) => item.id !== sessionId);
+        setSessions(remaining);
+        if (activeSessionId === sessionId) {
+          setActiveSessionId(remaining[0]?.id ?? null);
+          setSession(null);
+        }
+        setToast({ kind: 'info', message: 'Conversa excluída' });
+      })
+      .catch(handleProcessError);
+  };
+
+  const sendPrompt = async (rawPrompt: string, requestedSessionId?: string) => {
+    const prompt = rawPrompt.trim();
+    if (!prompt || !payload) {
+      return;
+    }
+    if (!payload.workspace.root) {
+      setToast({ kind: 'error', message: 'Abra um workspace antes de enviar prompts.' });
+      return;
+    }
+    if (busy) {
+      return;
+    }
+    setCenterView('chat');
+    setBusy(true);
+    setStreaming({ text: '', providerId: '' });
+    const controller = new AbortController();
+    abortRef.current = controller;
+    let target: ChatSessionDetail | null = null;
+    try {
+      if (requestedSessionId) {
+        target = await api.getChatSession(requestedSessionId).catch(() => null);
+        if (target && target.workspaceRoot !== payload.workspace.root) {
+          setToast({
+            kind: 'error',
+            message: 'Essa conversa pertence a outro workspace. Abra-o no desktop antes de responder.',
+          });
+          return;
+        }
+      }
+      target ??= session;
+      if (!target && activeSessionId) {
+        target = await api.getChatSession(activeSessionId).catch(() => null);
+      }
+      if (!target || target.workspaceRoot !== payload.workspace.root) {
+        const created = await api.createChatSession(payload.workspace.root);
+        target = created;
+        setSessions((current) => [
+          toSummary(created),
+          ...current.filter((item) => item.id !== created.id),
+        ]);
+        setActiveSessionId(created.id);
+        setSession(created);
+      }
+      const user = await api.appendChatMessage({
+        sessionId: target.id,
+        role: 'user',
+        content: prompt,
+      });
+      const history = [...target.messages, user];
+      setSession({ ...target, messages: history, messageCount: history.length, updatedAt: user.createdAt });
+      setCommand('');
+      const result = await runAgentTask(payload, {
+        sessionId: target.id,
+        prompt,
+        history,
+        ...(mode === 'pinned' && payload.workspace.task.providerId
+          ? { preferredProviderId: payload.workspace.task.providerId }
+          : {}),
+        onDelta: (text, providerId) => {
+          setStreaming((current) => ({ text: (current?.text ?? '') + text, providerId }));
+        },
+        onReset: (providerId) => {
+          setStreaming({ text: '', providerId });
+        },
+        signal: controller.signal,
+      });
+      setToast({ kind: 'success', message: `Respondido por ${result.providerId}` });
+      await loadSession(target.id).catch(() => undefined);
+    } catch (cause) {
+      if (target) {
+        await loadSession(target.id).catch(() => undefined);
+      }
+      const aborted =
+        controller.signal.aborted ||
+        (cause instanceof Error && cause.name === 'AbortError');
+      setToast({
+        kind: aborted ? 'info' : 'error',
+        message: aborted
+          ? 'Resposta cancelada.'
+          : cause instanceof Error
+            ? cause.message
+            : String(cause),
+      });
+    } finally {
+      if (abortRef.current === controller) abortRef.current = null;
+      setStreaming(null);
+      setBusy(false);
+      void api.clearActiveChat().catch(() => undefined);
+    }
+  };
+
+  sendRef.current = (prompt: string, sessionId?: string) => {
+    void sendPrompt(prompt, sessionId);
+  };
+
   const handleSendCommand = () => {
     const prompt = command.trim();
     if (!prompt) {
       return;
     }
-
     if (running && processId) {
       void api
         .sendProcessInput(processId, `${prompt}\n`)
         .then(() => setCommand(''))
-        .catch((cause: unknown) => {
-          setToast({
-            kind: 'error',
-            message: cause instanceof Error ? cause.message : String(cause),
-          });
-        });
+        .catch(handleProcessError);
       return;
     }
-
-    const providerId = payload?.workspace.task.providerId ?? chain.entries.find((entry) => entry.enabled)?.providerId;
-    if (!providerId) {
-      setToast({
-        kind: 'error',
-        message: 'Enable a provider in the routing chain before sending a prompt.',
-      });
-      return;
-    }
-
-    void runAction(async () => {
-      const provider = payload?.providers.find((item) => item.id === providerId);
-      if (provider?.transport === 'cli') {
-        const id = await api.runCliTask(providerId, prompt);
-        setProcessId(id);
-        resetTerminal();
-        setTerminalOpen(true);
-        setRunning(isTauri());
-      } else if (payload) {
-        await runCloudTask(payload, prompt);
-      }
-      setCommand('');
-    });
+    void sendPrompt(prompt);
   };
 
   const handleCancel = () => {
+    if (busy) {
+      abortRef.current?.abort();
+      setToast({ kind: 'info', message: 'Cancelando resposta…' });
+    }
     if (!processId) {
       return;
     }
@@ -377,7 +599,7 @@ export function App() {
         freeCloudIds={payload.freeCloudIds}
         credentials={credentials}
         onOpenSettings={() => {
-          setSettingsTab('providers');
+          setSettingsTab(credentials.some((item) => item.configured) ? 'providers' : 'guide');
           setSettingsOpen(true);
         }}
       />
@@ -390,8 +612,13 @@ export function App() {
           if (typeof selected === 'string') {
             await runAction(async () => {
               const next = await api.openWorkspace(selected);
+              const created = await api.createChatSession(next.workspace.root);
               setPayload(next);
+              setActiveSessionId(created.id);
+              setSession(created);
+              setSessions([toSummary(created)]);
               setSelectedId(null);
+              setCenterView('chat');
             });
           }
         }}
@@ -421,27 +648,74 @@ export function App() {
           />
         </div>
 
-        <DiffReview
-          patch={patch}
-          selectedIndex={selectedIndex}
-          total={patches.length}
-          viewMode={viewMode}
-          busy={busy}
-          onViewMode={setViewMode}
-          onHunkDecision={handleHunkDecision}
-          onPatchDecision={handlePatchDecision}
-          onApply={handleApply}
-          onRequestEdit={() => {
-            if (patch) {
-              setCommand(`Refine ${patch.filePath}: `);
-            }
-          }}
-          onNavigate={(direction) => {
-            if (patch) {
-              setSelectedId(nextPatchId(patches, patch.id, direction));
-            }
-          }}
-        />
+        <div className="center-column">
+          <div className="center-tabs" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={centerView === 'chat'}
+              className={centerView === 'chat' ? 'center-tab is-active' : 'center-tab'}
+              onClick={() => setCenterView('chat')}
+            >
+              Conversa
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={centerView === 'review'}
+              className={centerView === 'review' ? 'center-tab is-active' : 'center-tab'}
+              onClick={() => setCenterView('review')}
+            >
+              Revisão
+              <span className="center-tab-count">{patches.length}</span>
+            </button>
+          </div>
+          {centerView === 'chat' ? (
+            <ChatPanel
+              sessions={sessions}
+              activeSessionId={activeSessionId}
+              session={session}
+              providers={payload.providers}
+              streaming={streaming}
+              busy={Boolean(streaming)}
+              hasWorkspace={Boolean(payload.workspace.root)}
+              onSelectSession={handleSelectSession}
+              onNewSession={handleNewSession}
+              onDeleteSession={handleDeleteSession}
+              onOpenSettings={() => {
+                setSettingsTab(credentials.some((item) => item.configured) ? 'providers' : 'guide');
+                setSettingsOpen(true);
+              }}
+              onSuggestion={(suggestion) => {
+                void sendPrompt(suggestion);
+              }}
+              onAbort={handleCancel}
+            />
+          ) : (
+            <DiffReview
+              patch={patch}
+              selectedIndex={selectedIndex}
+              total={patches.length}
+              viewMode={viewMode}
+              busy={busy}
+              onViewMode={setViewMode}
+              onHunkDecision={handleHunkDecision}
+              onPatchDecision={handlePatchDecision}
+              onApply={handleApply}
+              onRequestEdit={() => {
+                if (patch) {
+                  setCommand(`Refine ${patch.filePath}: `);
+                  setCenterView('chat');
+                }
+              }}
+              onNavigate={(direction) => {
+                if (patch) {
+                  setSelectedId(nextPatchId(patches, patch.id, direction));
+                }
+              }}
+            />
+          )}
+        </div>
 
         <Inspector
           patch={patch}
@@ -461,7 +735,7 @@ export function App() {
         mode={mode}
         running={running}
         busy={busy}
-        sessionId={payload.sessionId}
+        sessionId={activeSessionId ?? payload.sessionId}
         onChange={setCommand}
         onModeChange={setMode}
         onSend={handleSendCommand}
@@ -472,7 +746,7 @@ export function App() {
         providerConnected={Boolean(payload.workspace.task.providerId)}
         branch={payload.workspace.branch}
         gitStatus={payload.workspace.gitStatus}
-        sessionId={payload.sessionId}
+        sessionId={activeSessionId ?? payload.sessionId}
         storage={storage}
       />
 
@@ -484,15 +758,10 @@ export function App() {
         running={running}
         onClose={() => setTerminalOpen(false)}
         onInput={(data) => {
-          if (!processId) {
+          if (!running || !processId) {
             return;
           }
-          void api.sendProcessInput(processId, data).catch((cause: unknown) => {
-            setToast({
-              kind: 'error',
-              message: cause instanceof Error ? cause.message : String(cause),
-            });
-          });
+          void api.sendProcessInput(processId, data).catch(handleProcessError);
         }}
         onResize={(cols, rows) => {
           if (!processId) {

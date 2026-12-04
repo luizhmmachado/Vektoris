@@ -1,0 +1,205 @@
+import { useEffect, useMemo, useRef } from 'react';
+import type {
+  ChatMessage,
+  ChatSessionDetail,
+  ChatSessionSummary,
+  ProviderPreset,
+} from '../lib/types';
+
+interface ChatPanelProps {
+  sessions: ChatSessionSummary[];
+  activeSessionId: string | null;
+  session: ChatSessionDetail | null;
+  providers: ProviderPreset[];
+  streaming: { text: string; providerId: string } | null;
+  busy: boolean;
+  hasWorkspace: boolean;
+  onSelectSession: (sessionId: string) => void;
+  onNewSession: () => void;
+  onDeleteSession: (sessionId: string) => void;
+  onOpenSettings: () => void;
+  onSuggestion: (prompt: string) => void;
+  onAbort: () => void;
+}
+
+const SUGGESTIONS = [
+  'Explique a arquitetura deste workspace e os principais pontos de entrada.',
+  'Revise as mudanças pendentes e aponte riscos antes de aplicar.',
+  'Implemente a próxima tarefa pendente e proponha o diff para revisão.',
+];
+
+function providerLabel(providers: ProviderPreset[], providerId?: string | null): string {
+  if (!providerId) return 'auto';
+  return providers.find((provider) => provider.id === providerId)?.displayName ?? providerId;
+}
+
+function timeLabel(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function MessageBubble({
+  message,
+  providers,
+}: {
+  message: ChatMessage;
+  providers: ProviderPreset[];
+}) {
+  if (message.role === 'tool') {
+    const output = message.content ?? '';
+    return (
+      <details className="chat-tool">
+        <summary className="mono">tool result · {message.toolCallId ?? 'call'}</summary>
+        <pre>{output.length > 6000 ? output.slice(0, 6000) + '\n…' : output}</pre>
+      </details>
+    );
+  }
+  if (message.role === 'system') {
+    return <div className="chat-system mono">{message.content}</div>;
+  }
+  const assistant = message.role === 'assistant';
+  return (
+    <article className={'chat-message ' + (assistant ? 'is-assistant' : 'is-user')}>
+      <header className="chat-message-head mono">
+        <span>{assistant ? providerLabel(providers, message.providerId) : 'você'}</span>
+        <span>{timeLabel(message.createdAt)}</span>
+      </header>
+      <div className="chat-message-body">
+        {message.content && message.content.length > 0 ? message.content : '…'}
+      </div>
+    </article>
+  );
+}
+
+export function ChatPanel({
+  sessions,
+  activeSessionId,
+  session,
+  providers,
+  streaming,
+  busy,
+  hasWorkspace,
+  onSelectSession,
+  onNewSession,
+  onDeleteSession,
+  onOpenSettings,
+  onSuggestion,
+  onAbort,
+}: ChatPanelProps) {
+  const endRef = useRef<HTMLDivElement | null>(null);
+  const messages = session?.messages ?? [];
+  const isEmpty = messages.length === 0;
+  const activeProvider = useMemo(
+    () => providerLabel(providers, streaming?.providerId ?? session?.providerId),
+    [providers, session?.providerId, streaming?.providerId],
+  );
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView?.({ block: 'end' });
+  }, [messages.length, streaming?.text]);
+
+  return (
+    <section className="panel chat-panel">
+      <header className="chat-header">
+        <div className="chat-heading">
+          <span className="mono eyebrow">CONVERSATION</span>
+          <h2>{session?.title ?? 'Nova conversa'}</h2>
+          <span className="mono chat-meta">
+            {messages.length} mensagens · {activeProvider}
+          </span>
+        </div>
+        <div className="chat-actions">
+          <select
+            className="chat-session-select mono"
+            aria-label="Conversa"
+            value={activeSessionId ?? ''}
+            onChange={(event) => onSelectSession(event.target.value)}
+            disabled={sessions.length === 0}
+          >
+            {sessions.length === 0 ? <option value="">nenhuma conversa</option> : null}
+            {sessions.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.title} · {new Date(item.updatedAt).toLocaleDateString()}
+              </option>
+            ))}
+          </select>
+          <button type="button" className="mini-button" onClick={onNewSession}>
+            + Nova
+          </button>
+          {activeSessionId ? (
+            <button
+              type="button"
+              className="mini-button chat-delete"
+              aria-label="Excluir conversa"
+              onClick={() => onDeleteSession(activeSessionId)}
+            >
+              Excluir
+            </button>
+          ) : null}
+        </div>
+      </header>
+
+      <div className="chat-scroll">
+        {isEmpty ? (
+          <div className="chat-empty">
+            <h3>Converse com a sua cadeia de IAs</h3>
+            <p>
+              O histórico fica salvo neste computador. Quando uma IA atinge o limite gratuito, o
+              contexto é resumido e a próxima da cadeia assume automaticamente.
+            </p>
+            {!hasWorkspace ? (
+              <p className="chat-warning">
+                Abra um workspace para permitir que os agentes leiam arquivos e proponham diffs.
+              </p>
+            ) : null}
+            <div className="chat-suggestions">
+              {SUGGESTIONS.map((suggestion) => (
+                <button
+                  key={suggestion}
+                  type="button"
+                  onClick={() => onSuggestion(suggestion)}
+                >
+                  {suggestion}
+                </button>
+              ))}
+            </div>
+            <button type="button" className="chat-settings-link mono" onClick={onOpenSettings}>
+              como conectar uma IA ou ajustar a cadeia →
+            </button>
+          </div>
+        ) : null}
+
+        {messages.map((message) =>
+          message.role === 'assistant' && !message.content && message.toolCalls ? null : (
+            <MessageBubble key={message.id} message={message} providers={providers} />
+          ),
+        )}
+
+        {streaming ? (
+          <article className="chat-message is-assistant is-streaming">
+            <header className="chat-message-head mono">
+              <span>{providerLabel(providers, streaming.providerId)}</span>
+              <span className="chat-stream-meta">
+                escrevendo…
+                <button type="button" className="mini-button chat-abort" onClick={onAbort}>
+                  Cancelar
+                </button>
+              </span>
+            </header>
+            <div className="chat-message-body">
+              {streaming.text || '…'}
+              <span className="chat-caret" aria-hidden="true" />
+            </div>
+          </article>
+        ) : busy ? (
+          <div className="chat-typing mono">
+            <span className="chat-caret" aria-hidden="true" />
+            <span>roteando para o próximo provedor disponível</span>
+          </div>
+        ) : null}
+        <div ref={endRef} />
+      </div>
+    </section>
+  );
+}

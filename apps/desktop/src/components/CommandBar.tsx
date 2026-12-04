@@ -60,7 +60,7 @@ export function CommandBar({
           </select>
         </label>
 
-        {running ? (
+        {running || busy ? (
           <button type="button" className="action-button action-neutral" onClick={onCancel}>
             Stop
           </button>

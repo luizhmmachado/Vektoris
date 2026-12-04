@@ -12,7 +12,7 @@ export const EVENTS = {
   timeline: 'vektoris://timeline', patches: 'vektoris://patches', status: 'vektoris://status',
   agentOutput: 'vektoris://agent-output', processExit: 'vektoris://process-exit',
   toast: 'vektoris://toast', bridgePrompt: 'vektoris://bridge-prompt', cliHandoff: 'vektoris://cli-handoff',
-  chatSessions: 'vektoris://chat-sessions',
+  chatSessions: 'vektoris://chat-sessions', chat: 'vektoris://chat',
 } as const;
 
 export function isTauri(): boolean {
@@ -115,6 +115,10 @@ export const api = {
 export async function onTimeline(handler: (entry: TimelineEntry) => void): Promise<UnlistenFn> {
   return isTauri() ? listen<TimelineEntry>(EVENTS.timeline, ({ payload }) => handler(payload)) : () => {};
 }
+export async function onChatMessage(handler: (message: ChatMessage) => void): Promise<UnlistenFn> {
+  return isTauri() ? listen<ChatMessage>(EVENTS.chat, ({ payload }) => handler(payload)) : () => {};
+}
+
 export async function onChatSessions(
   handler: (sessions: ChatSessionSummary[]) => void,
 ): Promise<UnlistenFn> {

@@ -17,6 +17,7 @@ import {
   isTauri,
   onAgentOutput,
   onBridgePrompt,
+  onChatMessage,
   onChatSessions,
   onCliHandoff,
   onPatches,
@@ -27,6 +28,7 @@ import {
 } from './lib/api';
 import { findPatch, nextPatchId, selectedHunkIds, summarizePatches } from './lib/review';
 import { runAgentTask } from './lib/cloud';
+import { notifyAssistantComplete } from './lib/notifications';
 import type {
   BootstrapPayload,
   BridgeStatus,
@@ -99,6 +101,7 @@ export function App() {
   const creatingSessionRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const sendRef = useRef<(prompt: string, sessionId?: string) => void>(() => undefined);
+  const providerNamesRef = useRef<Record<string, string>>({});
 
   const loadSession = useCallback(async (sessionId: string) => {
     const detail = await api.getChatSession(sessionId);
@@ -137,6 +140,13 @@ export function App() {
   useEffect(() => {
     void api.bridgeStatus().then(setBridgeStatus).catch(() => undefined);
   }, []);
+
+  useEffect(() => {
+    if (!payload) return;
+    providerNamesRef.current = Object.fromEntries(
+      payload.providers.map((provider) => [provider.id, provider.displayName]),
+    );
+  }, [payload]);
 
   useEffect(() => {
     if (!payload || sessions.length > 0 || creatingSessionRef.current) return;
@@ -226,6 +236,13 @@ export function App() {
       if (processIdRef.current === event.processId) {
         setRunning(false);
       }
+    }), () => undefined);
+
+    register(onChatMessage((message) => {
+      const providerName = message.providerId
+        ? providerNamesRef.current[message.providerId]
+        : undefined;
+      void notifyAssistantComplete(message, providerName);
     }), () => undefined);
 
     register(onChatSessions((sessions) => {

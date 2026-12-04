@@ -14,6 +14,7 @@ pub fn run() {
     let bridge_state = state.clone();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(state)
         .setup(move |app| {
             let bridge = bridge.clone();

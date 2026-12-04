@@ -7,6 +7,7 @@ import {
 } from './common.js';
 import { patchSummarySchema, pendingPatchSchema } from './diff.js';
 import { handoffEventSchema } from './handoff.js';
+import { toolCallSchema } from './messages.js';
 import { providerStatusSchema } from './provider.js';
 
 export const agentRunStatusSchema = z.enum([
@@ -59,6 +60,48 @@ export const permissionRequestSchema = z
 
 export type PermissionRequest = z.infer<typeof permissionRequestSchema>;
 
+export const sessionRoleSchema = z.enum(['user', 'assistant', 'system', 'tool']);
+export type SessionRole = z.infer<typeof sessionRoleSchema>;
+
+/** A persisted conversation message, shared by desktop and the LAN companion. */
+export const sessionChatMessageSchema = z
+  .object({
+    id: idSchema,
+    sessionId: idSchema,
+    seq: nonNegativeIntegerSchema,
+    role: sessionRoleSchema,
+    content: z.string().nullable(),
+    toolCalls: z.array(toolCallSchema).nullable().optional(),
+    toolCallId: z.string().nullable().optional(),
+    providerId: z.string().nullable().optional(),
+    model: z.string().nullable().optional(),
+    createdAt: isoDateTimeSchema,
+  })
+  .strict();
+
+export type SessionChatMessage = z.infer<typeof sessionChatMessageSchema>;
+
+export const chatSessionSummarySchema = z
+  .object({
+    id: idSchema,
+    title: z.string(),
+    workspaceRoot: z.string(),
+    providerId: z.string().nullable().optional(),
+    model: z.string().nullable().optional(),
+    createdAt: isoDateTimeSchema,
+    updatedAt: isoDateTimeSchema,
+    messageCount: nonNegativeIntegerSchema,
+  })
+  .strict();
+
+export type ChatSessionSummary = z.infer<typeof chatSessionSummarySchema>;
+
+export const chatSessionDetailSchema = chatSessionSummarySchema
+  .extend({ messages: z.array(sessionChatMessageSchema) })
+  .strict();
+
+export type ChatSessionDetail = z.infer<typeof chatSessionDetailSchema>;
+
 /**
  * Client -> desktop commands. The same payloads travel over LAN WebSocket today and
  * over a cloud relay later, so they must stay transport-agnostic.
@@ -68,6 +111,7 @@ export const bridgeCommandSchema = z.discriminatedUnion('type', [
     .object({
       type: z.literal('prompt'),
       taskId: idSchema.optional(),
+      sessionId: idSchema.optional(),
       prompt: nonEmptyStringSchema,
       context: z
         .object({
@@ -116,6 +160,17 @@ export const bridgeCommandSchema = z.discriminatedUnion('type', [
     .strict(),
   z
     .object({
+      type: z.literal('request_chat'),
+      sessionId: idSchema.optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('new_chat_session'),
+    })
+    .strict(),
+  z
+    .object({
       type: z.literal('pair'),
       pairingToken: idSchema,
     })
@@ -153,6 +208,7 @@ export const bridgeEventSchema = z.discriminatedUnion('type', [
       serverTime: isoDateTimeSchema,
       providers: z.array(providerStatusSchema),
       pendingPatches: z.array(patchSummarySchema),
+      sessions: z.array(chatSessionSummarySchema).default([]),
     })
     .strict(),
   z
@@ -188,6 +244,20 @@ export const bridgeEventSchema = z.discriminatedUnion('type', [
     .object({
       type: z.literal('permission_request'),
       request: permissionRequestSchema,
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('chat_history'),
+      sessions: z.array(chatSessionSummarySchema),
+      session: chatSessionDetailSchema.nullable(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('chat_message'),
+      sessionId: idSchema,
+      message: sessionChatMessageSchema,
     })
     .strict(),
   z

@@ -236,3 +236,63 @@ describe('bridge protocol', () => {
     ).toThrow();
   });
 });
+describe('conversation bridge protocol', () => {
+  const session = {
+    id: 'session_1',
+    title: 'Nova conversa',
+    workspaceRoot: '/repo',
+    providerId: null,
+    model: null,
+    createdAt: now,
+    updatedAt: now,
+    messageCount: 1,
+  };
+  const message = {
+    id: 'message_1',
+    sessionId: 'session_1',
+    seq: 0,
+    role: 'user',
+    content: 'oi',
+    toolCalls: null,
+    toolCallId: null,
+    providerId: null,
+    model: null,
+    createdAt: now,
+  };
+
+  it('parses a chat history event with persisted messages', () => {
+    const event = bridgeEventSchema.parse({
+      type: 'chat_history',
+      sessions: [session],
+      session: { ...session, messages: [message] },
+    });
+    expect(event.type).toBe('chat_history');
+    if (event.type !== 'chat_history') throw new Error('unexpected event');
+    expect(event.session?.messages[0]?.content).toBe('oi');
+  });
+
+  it('accepts session ids on prompts and creates chats', () => {
+    expect(
+      bridgeCommandSchema.parse({ type: 'prompt', prompt: 'refatore', sessionId: 'session_1' }),
+    ).toMatchObject({ sessionId: 'session_1' });
+    expect(bridgeCommandSchema.parse({ type: 'new_chat_session' })).toEqual({
+      type: 'new_chat_session',
+    });
+    expect(
+      bridgeCommandSchema.parse({ type: 'request_chat', sessionId: 'session_1' }),
+    ).toEqual({ type: 'request_chat', sessionId: 'session_1' });
+  });
+
+  it('keeps server_hello backward compatible when sessions are absent', () => {
+    const event = bridgeEventSchema.parse({
+      type: 'server_hello',
+      protocolVersion: 1,
+      workspaceName: 'workspace',
+      serverTime: now,
+      providers: [],
+      pendingPatches: [],
+    });
+    if (event.type !== 'server_hello') throw new Error('unexpected event');
+    expect(event.sessions).toEqual([]);
+  });
+});

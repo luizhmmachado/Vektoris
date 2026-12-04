@@ -34,10 +34,34 @@ export class LanWebSocketTransport implements BridgeTransport {
     await new Promise<void>((resolve, reject) => {
       const socket = this.createSocket(this.url);
       this.socket = socket;
+      let settled = false;
+      let opened = false;
+      const finish = (error?: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (error) {
+          if (this.socket === socket) this.socket = null;
+          this.isConnected = false;
+          try {
+            socket.close();
+          } catch {
+            // Socket was never opened.
+          }
+          reject(error);
+          return;
+        }
+        resolve();
+      };
+      const timer = setTimeout(
+        () => finish(new Error('Timed out connecting to Vektoris desktop')),
+        8_000,
+      );
       socket.onopen = () => {
+        opened = true;
         this.isConnected = true;
         this.connectionHandlers.forEach((handler) => handler(true));
-        resolve();
+        finish();
       };
       socket.onmessage = (message) => {
         try {
@@ -48,10 +72,14 @@ export class LanWebSocketTransport implements BridgeTransport {
         }
       };
       socket.onerror = () => {
-        if (!this.isConnected) reject(new Error('Could not connect to Vektoris desktop'));
+        if (!opened) finish(new Error('Could not connect to Vektoris desktop'));
       };
       socket.onclose = () => {
-        this.socket = null;
+        if (!opened) {
+          finish(new Error('Could not connect to Vektoris desktop'));
+          return;
+        }
+        if (this.socket === socket) this.socket = null;
         this.isConnected = false;
         this.connectionHandlers.forEach((handler) => handler(false));
       };

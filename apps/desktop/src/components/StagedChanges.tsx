@@ -9,16 +9,27 @@ interface StagedChangesProps {
 }
 
 function statusText(patch: PatchRecord): string {
-  if (patch.appliedAt) {
-    return 'Applied';
-  }
+  if (patch.appliedAt) return 'Aplicado';
   switch (patch.status) {
     case 'approved':
-      return 'Approved';
+      return 'Aprovado';
     case 'denied':
-      return 'Denied';
+      return 'Recusado';
     default:
-      return 'Pending';
+      return 'Pendente';
+  }
+}
+
+function kindLabel(patch: PatchRecord): string {
+  switch (patch.changeType) {
+    case 'added':
+      return 'A';
+    case 'deleted':
+      return 'D';
+    case 'renamed':
+      return 'R';
+    default:
+      return 'M';
   }
 }
 
@@ -28,14 +39,20 @@ export function StagedChanges({
   onSelect,
   onApproveAll,
 }: StagedChangesProps) {
+  const pending = patches.filter((patch) => patch.status === 'pending' && !patch.appliedAt).length;
+  const approved = patches.filter((patch) => patch.status === 'approved' || patch.appliedAt).length;
+
   return (
     <section className="panel staged-panel">
       <div className="panel-heading">
         <div>
-          <span className="mono eyebrow">01 / STAGED CHANGES</span>
-          <h2>Pending File Mutations</h2>
+          <span className="mono eyebrow">ARQUIVOS</span>
+          <h2>Arquivos alterados</h2>
+          <span className="panel-sub mono">
+            {pending} pendentes · {approved} aprovados
+          </span>
         </div>
-        <span className="mono muted">{patches.length} files</span>
+        <span className="badge mono">{patches.length} arquivos</span>
       </div>
 
       <div className="staged-list">
@@ -46,14 +63,13 @@ export function StagedChanges({
             className={`staged-item ${selectedId === patch.id ? 'is-selected' : ''}`}
             onClick={() => onSelect(patch.id)}
           >
-            <span
-              className={`file-status file-status-${patch.appliedAt ? 'applied' : patch.status}`}
-            />
+            <span className={`file-kind file-kind-${patch.changeType}`} aria-hidden="true">
+              {kindLabel(patch)}
+            </span>
             <span className="staged-file">
               <span className="mono file-path">{patch.filePath}</span>
               <span className="mono staged-sub">
-                {patchLabel(patch)} · {patch.hunks.length} hunk
-                {patch.hunks.length === 1 ? '' : 's'}
+                {patchLabel(patch)} · {patch.hunks.length} trecho{patch.hunks.length === 1 ? '' : 's'}
               </span>
             </span>
             <span className="staged-delta mono">
@@ -61,23 +77,24 @@ export function StagedChanges({
               <span className="del">−{patch.deletions}</span>
             </span>
             <span className={`mono staged-status status-text-${patch.status}`}>
+              <span className={`file-status file-status-${patch.appliedAt ? 'applied' : patch.status}`} />
               {statusText(patch)}
             </span>
           </button>
         ))}
         {patches.length === 0 ? (
           <div className="empty-state">
-            <span className="mono">No staged changes.</span>
-            <p>Run an agent to capture a diff in the shadow worktree.</p>
+            <span className="mono">Nenhuma alteração preparada.</span>
+            <p>Envie um prompt e aprove o diff gerado no shadow worktree.</p>
           </div>
         ) : null}
       </div>
 
       <div className="panel-footer">
         <button type="button" className="ghost-button" onClick={onApproveAll}>
-          Approve all pending
+          Aprovar todos
         </button>
-        <span className="mono muted">Shadow worktree only</span>
+        <span className="mono muted">Shadow worktree</span>
       </div>
     </section>
   );

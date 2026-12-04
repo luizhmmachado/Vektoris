@@ -166,7 +166,7 @@ export function SettingsDrawer({
       modelId: example.modelId,
     });
     setEditingCustomId(undefined);
-    setCustomNotice(`Campos de ${example.title} preenchidos. Clique em Add provider para criar e depois salve a chave em Credenciais.`);
+    setCustomNotice(`Campos de ${example.title} preenchidos. Clique em Adicionar provedor para criar e depois salve a chave em Credenciais.`);
     onTab('providers');
     window.setTimeout(() => {
       document.getElementById('custom-provider-form')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -179,15 +179,15 @@ export function SettingsDrawer({
         className="drawer"
         role="dialog"
         aria-modal="true"
-        aria-label="Vektoris configuration"
+        aria-label="Configuração do Vektoris"
         onClick={(event) => event.stopPropagation()}
       >
         <header className="drawer-head">
           <div>
-            <span className="mono eyebrow">CONFIGURATION</span>
-            <h2>Routing &amp; credentials</h2>
+            <span className="mono eyebrow">CONFIGURAÇÃO</span>
+            <h2>Gerenciar IAs</h2>
           </div>
-          <button type="button" className="icon-button" onClick={onClose} aria-label="Close">
+          <button type="button" className="icon-button" onClick={onClose} aria-label="Fechar">
             ✕
           </button>
         </header>
@@ -205,14 +205,14 @@ export function SettingsDrawer({
             className={tab === 'providers' ? 'is-active' : ''}
             onClick={() => onTab('providers')}
           >
-            Provider chain
+            Cadeia de IAs
           </button>
           <button
             type="button"
             className={tab === 'credentials' ? 'is-active' : ''}
             onClick={() => onTab('credentials')}
           >
-            Credentials
+            Credenciais
           </button>
           <button
             type="button"
@@ -251,7 +251,7 @@ export function SettingsDrawer({
                   <div>
                     <strong>Salve a chave em Credenciais</strong>
                     <p>
-                      Cole no campo do provedor e clique em Save. A chave fica no
+                      Cole no campo do provedor e clique em Salvar. A chave fica no
                       keyring do sistema e nunca volta para a interface.
                     </p>
                   </div>
@@ -259,7 +259,7 @@ export function SettingsDrawer({
                 <li>
                   <span className="guide-step-number mono">3</span>
                   <div>
-                    <strong>Ative e ordene na Provider chain</strong>
+                    <strong>Ative e ordene na Cadeia de IAs</strong>
                     <p>
                       O primeiro provedor pronto atende o pedido. Se a cota acabar,
                       o contexto da conversa é passado para o próximo automaticamente.
@@ -424,13 +424,13 @@ export function SettingsDrawer({
           {tab === 'providers' ? (
             <section className="drawer-section">
               <p className="drawer-copy">
-                Drag-free reordering of the failover chain. The orchestrator tries providers top
-                to bottom and keeps the session context across handoffs.
+                Reordene a cadeia de failover. O Vektoris tenta as IAs de cima para baixo e preserva
+                o contexto da sessão em cada troca de modelo.
               </p>
               <div className="guide-callout">
                 <div>
                   <strong>Primeira vez aqui?</strong>
-                  <span>O guia mostra onde gerar cada chave e como adicionar Claude ou OpenAI.</span>
+                  <span>O guia mostra onde gerar cada chave e como conectar DeepAI, Claude ou OpenAI.</span>
                 </div>
                 <button type="button" className="mini-button mini-approve" onClick={() => onTab('guide')}>
                   Abrir guia
@@ -453,16 +453,22 @@ export function SettingsDrawer({
                           ) : null}
                         </div>
                         <span className="mono chain-meta">
-                          {provider ? TIER_LABEL[provider.tier] : 'Custom provider'} ·{' '}
+                          {provider ? TIER_LABEL[provider.tier] : 'Provedor customizado'} ·{' '}
                           {provider?.defaultModel ?? 'model'}
                         </span>
                         <input
                           type="text"
                           className="mono model-input"
-                          placeholder={provider?.defaultModel ?? 'model override'}
+                          placeholder={provider?.defaultModel ?? 'substituição de modelo'}
                           value={entry.model ?? ''}
+                          list={`provider-models-${entry.providerId}`}
                           onChange={(event) => setModel(entry.providerId, event.target.value)}
                         />
+                        <datalist id={`provider-models-${entry.providerId}`}>
+                          {(provider?.models ?? []).map((model) => (
+                            <option key={model} value={model} />
+                          ))}
+                        </datalist>
                       </div>
                       <div className="chain-controls">
                         <button
@@ -470,7 +476,7 @@ export function SettingsDrawer({
                           className="mini-button"
                           onClick={() => move(entry.providerId, -1)}
                           disabled={index === 0}
-                          aria-label={`Move ${entry.providerId} up`}
+                          aria-label={`Mover ${provider?.displayName ?? entry.providerId} para cima`}
                         >
                           ↑
                         </button>
@@ -479,7 +485,7 @@ export function SettingsDrawer({
                           className="mini-button"
                           onClick={() => move(entry.providerId, 1)}
                           disabled={index === draft.entries.length - 1}
-                          aria-label={`Move ${entry.providerId} down`}
+                          aria-label={`Mover ${provider?.displayName ?? entry.providerId} para baixo`}
                         >
                           ↓
                         </button>
@@ -488,7 +494,7 @@ export function SettingsDrawer({
                           className={`mini-button ${entry.enabled ? 'mini-approve' : ''}`}
                           onClick={() => toggle(entry.providerId)}
                         >
-                          {entry.enabled ? 'On' : 'Off'}
+                          {entry.enabled ? 'Ativo' : 'Inativo'}
                         </button>
                       </div>
                     </div>
@@ -496,31 +502,31 @@ export function SettingsDrawer({
                 })}
               </div>
               <div className="drawer-footer">
-                <span className="mono muted">{enabledCount} enabled</span>
+                <span className="mono muted">{enabledCount} ativos</span>
                 <button
                   type="button"
                   className="action-button action-approve"
                   disabled={busy || enabledCount === 0}
                   onClick={() => onSaveChain(draft)}
                 >
-                  Save chain
+                  Salvar cadeia
                 </button>
               </div>
               <div className="runtime-card custom-provider-card" id="custom-provider-form">
                 <div className="custom-provider-head">
-                  <strong>{editingCustomId ? 'Edit custom provider' : 'Add custom provider'}</strong>
+                  <strong>{editingCustomId ? 'Editar provedor customizado' : 'Adicionar provedor customizado'}</strong>
                   <span className="mono chain-meta">Base URL + Model ID + tipo de API</span>
                 </div>
                 {customNotice ? <p className="guide-notice mono">{customNotice}</p> : null}
                 <div className="custom-provider-grid">
-                  <input className="mono" placeholder="Display name (ex.: Anthropic Claude)" value={custom.displayName} onChange={(event) => setCustom({ ...custom, displayName: event.target.value })} />
+                  <input className="mono" placeholder="Nome exibido (ex.: Anthropic Claude)" value={custom.displayName} onChange={(event) => setCustom({ ...custom, displayName: event.target.value })} />
                   <select className="mono" value={custom.providerType} onChange={(event) => setCustom({ ...custom, providerType: event.target.value })}>
                     <option value="openai-compatible">OpenAI-compatible</option>
                     <option value="anthropic">Anthropic (Claude)</option>
                     <option value="ollama">Ollama</option>
                   </select>
-                  <input className="mono custom-wide" placeholder="Base URL (ex.: https://api.anthropic.com/v1)" value={custom.baseUrl} onChange={(event) => setCustom({ ...custom, baseUrl: event.target.value })} />
-                  <input className="mono custom-wide" placeholder="Model ID (ex.: claude-sonnet-4-5)" value={custom.modelId} onChange={(event) => setCustom({ ...custom, modelId: event.target.value })} />
+                  <input className="mono custom-wide" placeholder="URL base (ex.: https://api.anthropic.com/v1)" value={custom.baseUrl} onChange={(event) => setCustom({ ...custom, baseUrl: event.target.value })} />
+                  <input className="mono custom-wide" placeholder="ID do modelo (ex.: claude-sonnet-4-5)" value={custom.modelId} onChange={(event) => setCustom({ ...custom, modelId: event.target.value })} />
                 </div>
                 <details className="guide-details custom-provider-help">
                   <summary>Como preencher</summary>
@@ -529,10 +535,10 @@ export function SettingsDrawer({
                   </ol>
                 </details>
                 <div className="custom-provider-actions">
-                  <button type="button" className="mini-button mini-approve" disabled={busy || !custom.displayName || !custom.baseUrl || !custom.modelId} onClick={() => { onSaveCustomProvider({ ...custom, ...(editingCustomId ? { id: editingCustomId } : {}) }); setCustom({ displayName: '', providerType: 'openai-compatible', baseUrl: '', modelId: '' }); setEditingCustomId(undefined); setCustomNotice(null); }}>{editingCustomId ? 'Save provider' : 'Add provider'}</button>
+                  <button type="button" className="mini-button mini-approve" disabled={busy || !custom.displayName || !custom.baseUrl || !custom.modelId} onClick={() => { onSaveCustomProvider({ ...custom, ...(editingCustomId ? { id: editingCustomId } : {}) }); setCustom({ displayName: '', providerType: 'openai-compatible', baseUrl: '', modelId: '' }); setEditingCustomId(undefined); setCustomNotice(null); }}>{editingCustomId ? 'Salvar provedor' : 'Adicionar provedor'}</button>
                   {editingCustomId ? (
                     <button type="button" className="mini-button" onClick={() => { setEditingCustomId(undefined); setCustom({ displayName: '', providerType: 'openai-compatible', baseUrl: '', modelId: '' }); setCustomNotice(null); }}>
-                      Cancel edit
+                      Cancelar edição
                     </button>
                   ) : (
                     <button type="button" className="mini-button" onClick={() => onTab('guide')}>Ver exemplos (Claude/OpenAI)</button>
@@ -545,7 +551,7 @@ export function SettingsDrawer({
           {tab === 'credentials' ? (
             <section className="drawer-section">
               <p className="drawer-copy">
-                Cole a chave e clique em Save. Ela é gravada no keyring do sistema e nunca volta
+                Cole a chave e clique em Salvar. Ela é gravada no keyring do sistema e nunca volta
                 para a interface; aqui só aparece o estado configurado.
               </p>
               <div className="guide-callout">
@@ -575,11 +581,11 @@ export function SettingsDrawer({
                           <div className="credential-title">
                             <strong>{provider.displayName}</strong>
                             <span className="mono credential-env">
-                              {provider.envVars.join(', ') || 'no env var'}
+                              {provider.envVars.join(', ') || 'sem variável de ambiente'}
                             </span>
                           </div>
                           <span className={`badge mono ${configured ? 'badge-green' : 'badge-amber'}`}>
-                            {configured ? 'CONFIGURED' : 'MISSING'}
+                            {configured ? 'CONFIGURADO' : 'PENDENTE'}
                           </span>
                         </div>
                         {provider.requiresAccountId ? (
@@ -620,9 +626,9 @@ export function SettingsDrawer({
                             disabled={busy || !(secrets[provider.id] ?? '').trim() || (provider.requiresAccountId && !(accountIds[provider.id] ?? '').trim())}
                             onClick={() => saveSecret(provider.id)}
                           >
-                            Save
+                            Salvar
                           </button>
-                          {provider.kind === 'custom' ? <><button type="button" className="mini-button" onClick={() => { setEditingCustomId(provider.id); setCustom({ displayName: provider.displayName, providerType: provider.customType ?? 'openai-compatible', baseUrl: provider.baseUrl ?? '', modelId: provider.defaultModel }); setCustomNotice(null); onTab('providers'); }}>Edit</button><button type="button" className="mini-button mini-deny" onClick={() => onDeleteCustomProvider(provider.id)}>Delete provider</button></> : null}
+                          {provider.kind === 'custom' ? <><button type="button" className="mini-button" onClick={() => { setEditingCustomId(provider.id); setCustom({ displayName: provider.displayName, providerType: provider.customType ?? 'openai-compatible', baseUrl: provider.baseUrl ?? '', modelId: provider.defaultModel }); setCustomNotice(null); onTab('providers'); }}>Editar</button><button type="button" className="mini-button mini-deny" onClick={() => onDeleteCustomProvider(provider.id)}>Remover provedor</button></> : null}
                           <button
                             type="button"
                             className="mini-button mini-deny"

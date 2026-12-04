@@ -11,31 +11,17 @@ interface InspectorProps {
 }
 
 function decisionLabel(patch: PatchRecord | null): string {
-  if (!patch) {
-    return 'Awaiting selection';
-  }
-  if (patch.appliedAt) {
-    return 'Applied to workspace';
-  }
-  if (patch.status === 'approved') {
-    return 'Ready to write';
-  }
-  if (patch.status === 'denied') {
-    return 'Denied';
-  }
-  return 'Pending review';
+  if (!patch) return 'Aguardando decisão';
+  if (patch.appliedAt) return 'Aplicado ao workspace';
+  if (patch.status === 'approved') return 'Pronto para aplicar';
+  if (patch.status === 'denied') return 'Recusado';
+  return 'Aguardando decisão';
 }
 
 function decisionTone(patch: PatchRecord | null): string {
-  if (!patch) {
-    return 'tone-muted';
-  }
-  if (patch.appliedAt || patch.status === 'approved') {
-    return 'tone-green';
-  }
-  if (patch.status === 'denied') {
-    return 'tone-red';
-  }
+  if (!patch) return 'tone-amber';
+  if (patch.appliedAt || patch.status === 'approved') return 'tone-green';
+  if (patch.status === 'denied') return 'tone-red';
   return 'tone-amber';
 }
 
@@ -54,15 +40,15 @@ export function Inspector({
     <aside className="panel inspector-panel">
       <div className="panel-heading">
         <div>
-          <span className="mono eyebrow">03 / GOVERNANCE</span>
-          <h2>Review inspector</h2>
+          <span className="mono eyebrow">REVISÃO</span>
+          <h2>Detalhes da revisão</h2>
         </div>
-        <span className="mono muted">{stats.total} mutations</span>
+        <span className="badge mono">{stats.total}</span>
       </div>
 
       <div className="inspector-scroll">
         <section className="inspect-block">
-          <span className="mono eyebrow">ACTIVE DECISION</span>
+          <span className="mono eyebrow">DECISÃO</span>
           <div className={`decision-line ${decisionTone(patch)}`}>
             <span className="decision-dot" />
             <span className="mono">{decisionLabel(patch)}</span>
@@ -70,83 +56,84 @@ export function Inspector({
         </section>
 
         <section className="inspect-block">
-          <span className="mono eyebrow">REVIEW SCOPE</span>
+          <span className="mono eyebrow">ESCOPO</span>
           <dl className="inspect-grid">
             <div>
-              <dt>File</dt>
+              <dt>Arquivo</dt>
               <dd className="mono">{patch ? patch.filePath.split('/').pop() : '—'}</dd>
             </div>
             <div>
-              <dt>Hunks</dt>
+              <dt>Trechos</dt>
               <dd className="mono">{patch?.hunks.length ?? 0}</dd>
             </div>
             <div>
-              <dt>Line changes</dt>
+              <dt>Linhas</dt>
               <dd className="mono">
                 <span className="add">+{patch?.additions ?? 0}</span> /{' '}
                 <span className="del">−{patch?.deletions ?? 0}</span>
               </dd>
             </div>
             <div>
-              <dt>Applied</dt>
+              <dt>Aplicados</dt>
               <dd className="mono">{stats.applied}</dd>
             </div>
           </dl>
         </section>
 
         <section className="inspect-block">
-          <span className="mono eyebrow">PROVIDER SESSION</span>
+          <span className="mono eyebrow">MODELO EM USO</span>
           <strong className="mono inspect-strong">
-            {activeProvider?.displayName ?? 'No provider'} /{' '}
-            {workspace.task.model ?? 'auto'}
+            {activeProvider?.displayName ?? 'Nenhuma IA conectada'}
           </strong>
+          <span className="mono inspect-model">{workspace.task.model ?? 'automático'}</span>
           <dl className="inspect-grid">
             <div>
-              <dt>Mode</dt>
-              <dd className="mono">Auto free pool</dd>
+              <dt>Modo</dt>
+              <dd className="mono">Cadeia automática</dd>
             </div>
             <div>
-              <dt>Failover chain</dt>
-              <dd className="mono">{enabledProviders} enabled</dd>
+              <dt>Reserva</dt>
+              <dd className="mono">{enabledProviders} ativas</dd>
             </div>
           </dl>
           <p className="inspect-note">
-            Primary quota reached? The handoff engine resumes on the next healthy provider
-            without dropping context.
+            Se a cota da IA atual acabar, o contexto é resumido e a próxima da cadeia assume
+            sem você perder a tarefa.
           </p>
           <button type="button" className="ghost-button full" onClick={onOpenSettings}>
-            Manage providers
+            Gerenciar IAs
           </button>
         </section>
 
         <section className="inspect-block">
-          <span className="mono eyebrow">WRITE POLICY</span>
-          <strong className="inspect-strong">Manual approval</strong>
+          <span className="mono eyebrow">APLICAÇÃO DAS MUDANÇAS</span>
+          <strong className="inspect-strong">Aprovação manual</strong>
           <p className="inspect-note">
-            Changes stay staged until you approve a write. Denied hunks are never applied.
+            O diff fica no shadow worktree. Nada é escrito no projeto até você aprovar o arquivo
+            ou um trecho específico.
           </p>
           <div className="policy-meter">
             <span className="mono">Shadow worktree</span>
-            <span className="mono accent-green">isolated</span>
+            <span className="mono accent-green">isolado</span>
           </div>
         </section>
 
-        <section className="inspect-block">
-          <span className="mono eyebrow">SHORTCUTS</span>
+        <section className="inspect-block inspect-shortcuts">
+          <span className="mono eyebrow">ATALHOS</span>
           <div className="shortcut-row">
-            <span>Deny</span>
+            <span>Recusar</span>
             <kbd>Esc</kbd>
           </div>
           <div className="shortcut-row">
-            <span>Approve &amp; write</span>
+            <span>Aprovar e aplicar</span>
             <kbd>⌘ ↵</kbd>
           </div>
           <div className="shortcut-row">
-            <span>Previous / next file</span>
+            <span>Arquivo anterior / próximo</span>
             <kbd>↑ ↓</kbd>
           </div>
           <div className="shortcut-row">
-            <span>Send prompt</span>
+            <span>Enviar prompt</span>
             <kbd>⌘ ↵</kbd>
           </div>
         </section>

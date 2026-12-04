@@ -78,6 +78,9 @@ export interface ProviderPreset {
   };
   freeTier: ProviderFreeTierInfo;
   docsUrl: string;
+  models?: string[];
+  authHeader?: string;
+  authPrefix?: string;
   cli?: ProviderCliInfo;
   customType?: 'openai-compatible' | 'anthropic' | 'ollama';
 }

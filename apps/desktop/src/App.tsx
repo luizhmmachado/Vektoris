@@ -11,6 +11,7 @@ import { StagedChanges } from './components/StagedChanges';
 import { StatusBar } from './components/StatusBar';
 import { TerminalDrawer, type TerminalHandle } from './components/TerminalDrawer';
 import { UtilityBar } from './components/UtilityBar';
+import { WelcomeScreen } from './components/WelcomeScreen';
 import {
   api,
   isTauri,
@@ -134,6 +135,10 @@ export function App() {
   }, [refresh]);
 
   useEffect(() => {
+    void api.bridgeStatus().then(setBridgeStatus).catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
     if (!payload || sessions.length > 0 || creatingSessionRef.current) return;
     creatingSessionRef.current = true;
     void api
@@ -239,7 +244,7 @@ export function App() {
       } else {
         setCommand(event.prompt);
       }
-      setToast({ kind: 'info', message: 'Prompt received from LAN companion' });
+      setToast({ kind: 'info', message: 'Prompt recebido do celular pela rede local' });
     }), () => undefined);
 
     register(onCliHandoff((handoff) => {
@@ -295,6 +300,36 @@ export function App() {
     [refresh],
   );
 
+  const openWorkspacePath = useCallback(
+    async (path: string) => {
+      await runAction(async () => {
+        const next = await api.openWorkspace(path);
+        const created = await api.createChatSession(next.workspace.root);
+        setPayload(next);
+        setActiveSessionId(created.id);
+        setSession(created);
+        setSessions([toSummary(created)]);
+        setSelectedId(null);
+        setCenterView('chat');
+      });
+    },
+    [runAction],
+  );
+
+  const handleOpenWorkspace = useCallback(async () => {
+    try {
+      const selected = await open({ directory: true, multiple: false, title: 'Abrir projeto' });
+      if (typeof selected === 'string') {
+        await openWorkspacePath(selected);
+      }
+    } catch (cause) {
+      setToast({
+        kind: 'error',
+        message: cause instanceof Error ? cause.message : String(cause),
+      });
+    }
+  }, [openWorkspacePath]);
+
   const handleHunkDecision = (hunkId: string, decision: HunkDecision) => {
     if (!patch) {
       return;
@@ -310,7 +345,7 @@ export function App() {
     }
     void runAction(async () => {
       await api.decidePatch(patch.id, decision);
-      setToast({ kind: 'info', message: `Patch ${decision}d` });
+      setToast({ kind: 'info', message: `Patch ${decision === 'approve' ? 'aprovado' : 'recusado'}` });
     });
   };
 
@@ -325,7 +360,7 @@ export function App() {
       const outcome = await api.applyPatch(patch.id);
       setToast({
         kind: 'success',
-        message: `Wrote ${outcome.filePath} (${outcome.appliedHunks} hunks)`,
+        message: `${outcome.filePath} aplicado (${outcome.appliedHunks} trechos)`,
       });
     });
   };
@@ -337,14 +372,14 @@ export function App() {
           await api.decidePatch(item.id, 'approve');
         }
       }
-      setToast({ kind: 'success', message: 'All pending mutations approved' });
+      setToast({ kind: 'success', message: 'Todos os arquivos pendentes foram aprovados' });
     });
   };
 
   const handleSaveChain = (next: Parameters<typeof api.saveChain>[0]) => {
     void runAction(async () => {
       await api.saveChain(next);
-      setToast({ kind: 'success', message: 'Failover chain saved' });
+      setToast({ kind: 'success', message: 'Cadeia de failover salva' });
     });
   };
 
@@ -352,7 +387,7 @@ export function App() {
     void runAction(async () => {
       const next = await api.saveCredential(providerId, secret);
       setPayload((current) => (current ? { ...current, credentials: next } : current));
-      setToast({ kind: 'success', message: `Credential stored for ${providerId}` });
+      setToast({ kind: 'success', message: `Credencial salva para ${providerId}` });
     });
   };
 
@@ -360,7 +395,7 @@ export function App() {
     void runAction(async () => {
       const next = await api.deleteCredential(providerId);
       setPayload((current) => (current ? { ...current, credentials: next } : current));
-      setToast({ kind: 'info', message: `Credential removed for ${providerId}` });
+      setToast({ kind: 'info', message: `Credencial removida de ${providerId}` });
     });
   };
 
@@ -541,7 +576,7 @@ export function App() {
     }
     void api.cancelProcess(processId).finally(() => {
       setRunning(false);
-      setToast({ kind: 'info', message: 'Process stopped' });
+      setToast({ kind: 'info', message: 'Processo interrompido' });
     });
   };
 
@@ -580,12 +615,14 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   });
 
+  const hasWorkspace = Boolean(payload?.workspace.root);
+
   if (!payload) {
     return (
       <main className="boot-screen">
-        <span className="mono eyebrow">VEKTORIS / LOCAL WORKSPACE</span>
-        <h1>Review workspace</h1>
-        <p className="mono">{error ?? 'Preparing shadow worktree…'}</p>
+        <span className="mono eyebrow">VEKTORIS / WORKSPACE LOCAL</span>
+        <h1>Preparando o workspace</h1>
+        <p className="mono">{error ?? 'Montando o shadow worktree…'}</p>
       </main>
     );
   }
@@ -598,8 +635,14 @@ export function App() {
         providers={payload.providers}
         freeCloudIds={payload.freeCloudIds}
         credentials={credentials}
+        bridgeStatus={bridgeStatus}
+        onOpenWorkspace={() => void handleOpenWorkspace()}
         onOpenSettings={() => {
           setSettingsTab(credentials.some((item) => item.configured) ? 'providers' : 'guide');
+          setSettingsOpen(true);
+        }}
+        onOpenRuntime={() => {
+          setSettingsTab('runtime');
           setSettingsOpen(true);
         }}
       />
@@ -607,20 +650,13 @@ export function App() {
       <Masthead
         workspace={payload.workspace}
         stats={stats}
-        onOpenWorkspace={async () => {
-          const selected = await open({ directory: true, multiple: false, title: 'Open workspace' });
-          if (typeof selected === 'string') {
-            await runAction(async () => {
-              const next = await api.openWorkspace(selected);
-              const created = await api.createChatSession(next.workspace.root);
-              setPayload(next);
-              setActiveSessionId(created.id);
-              setSession(created);
-              setSessions([toSummary(created)]);
-              setSelectedId(null);
-              setCenterView('chat');
-            });
+        step={!hasWorkspace ? 1 : centerView === 'review' ? 3 : 2}
+        onStep={(step) => {
+          if (step === 1) {
+            void handleOpenWorkspace();
+            return;
           }
+          setCenterView(step === 3 ? 'review' : 'chat');
         }}
       />
 
@@ -628,11 +664,19 @@ export function App() {
         <div className="error-banner mono">
           <span>⚠ {error}</span>
           <button type="button" className="mini-button" onClick={() => void refresh()}>
-            Retry
+            Tentar novamente
           </button>
         </div>
       ) : null}
 
+      {!hasWorkspace ? (
+        <WelcomeScreen
+          recentWorkspaces={payload.recentWorkspaces}
+          busy={busy}
+          onOpenPath={(path) => void openWorkspacePath(path)}
+          onPickFolder={() => void handleOpenWorkspace()}
+        />
+      ) : (
       <main className="workspace-grid">
         <div className="left-column">
           <StagedChanges
@@ -657,7 +701,7 @@ export function App() {
               className={centerView === 'chat' ? 'center-tab is-active' : 'center-tab'}
               onClick={() => setCenterView('chat')}
             >
-              Conversa
+              Prompt
             </button>
             <button
               type="button"
@@ -704,7 +748,7 @@ export function App() {
               onApply={handleApply}
               onRequestEdit={() => {
                 if (patch) {
-                  setCommand(`Refine ${patch.filePath}: `);
+                  setCommand(`Ajuste em ${patch.filePath}: `);
                   setCenterView('chat');
                 }
               }}
@@ -729,8 +773,9 @@ export function App() {
           }}
         />
       </main>
+      )}
 
-      <CommandBar
+      {hasWorkspace ? <CommandBar
         value={command}
         mode={mode}
         running={running}
@@ -740,15 +785,15 @@ export function App() {
         onModeChange={setMode}
         onSend={handleSendCommand}
         onCancel={handleCancel}
-      />
+      /> : null}
 
-      <StatusBar
+      {hasWorkspace ? <StatusBar
         providerConnected={Boolean(payload.workspace.task.providerId)}
         branch={payload.workspace.branch}
         gitStatus={payload.workspace.gitStatus}
         sessionId={activeSessionId ?? payload.sessionId}
         storage={storage}
-      />
+      /> : null}
 
       <TerminalDrawer
         ref={terminalRef}

@@ -90,7 +90,7 @@ impl TaskView {
     pub fn idle() -> Self {
         Self {
             id: "0000".to_string(),
-            goal: "Awaiting a task".to_string(),
+            goal: "Aguardando uma tarefa".to_string(),
             status: "idle".to_string(),
             provider_id: None,
             provider_name: None,
@@ -304,7 +304,7 @@ impl AppState {
 
         let mut timeline = self.lock_timeline()?;
         timeline.clear();
-        timeline.push(TimelineEntry::new("0000", "status", "Workspace opened"));
+        timeline.push(TimelineEntry::new("0000", "status", "Workspace aberto"));
         drop(timeline);
 
         self.bootstrap()
@@ -457,7 +457,7 @@ impl AppState {
         workspace.task = TaskView {
             id: session_id.to_string(),
             goal: if goal.is_empty() {
-                "Awaiting a task".to_string()
+                "Aguardando uma tarefa".to_string()
             } else {
                 goal
             },

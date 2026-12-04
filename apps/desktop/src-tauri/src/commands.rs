@@ -142,7 +142,7 @@ pub fn open_workspace(
         EVENT_TOAST,
         serde_json::json!({
             "kind": "success",
-            "message": format!("Workspace opened: {}", payload.workspace.name)
+            "message": format!("Workspace aberto: {}", payload.workspace.name)
         }),
     );
     Ok(payload)

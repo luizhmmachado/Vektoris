@@ -159,7 +159,7 @@ export const TerminalDrawer = forwardRef(function TerminalDrawer(
               Kill
             </button>
           ) : null}
-          <button type="button" className="icon-button" onClick={onClose} aria-label="Close terminal">
+          <button type="button" className="icon-button" onClick={onClose} aria-label="Fechar terminal">
             ✕
           </button>
         </div>
@@ -173,18 +173,18 @@ export const TerminalDrawer = forwardRef(function TerminalDrawer(
           {deviceCode ? (
             <div className="oauth-code-row">
               <code>{deviceCode}</code>
-              <button type="button" className="mini-button" onClick={() => void navigator.clipboard?.writeText(deviceCode)}>Copy code</button>
+              <button type="button" className="mini-button" onClick={() => void navigator.clipboard?.writeText(deviceCode)}>Copiar código</button>
             </div>
           ) : null}
           {verificationUrl ? (
             <div className="oauth-code-row">
               <a className="mono oauth-link" href={verificationUrl} target="_blank" rel="noreferrer">{verificationUrl}</a>
-              <button type="button" className="mini-button" onClick={() => void navigator.clipboard?.writeText(verificationUrl)}>Copy link</button>
+              <button type="button" className="mini-button" onClick={() => void navigator.clipboard?.writeText(verificationUrl)}>Copiar link</button>
             </div>
           ) : (
-            <span className="mono muted">Enter the code above in the verification flow.</span>
+            <span className="mono muted">Digite o código acima no fluxo de verificação.</span>
           )}
-          <span className="mono muted">This terminal is interactive: use the arrow keys and Enter directly inside it.</span>
+          <span className="mono muted">Este terminal é interativo: use as setas e Enter diretamente nele.</span>
         </section>
       ) : null}
     </div>

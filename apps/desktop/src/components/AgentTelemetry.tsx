@@ -17,13 +17,13 @@ function clock(value: string): string {
 function typeLabel(type: TimelineEntry['type']): string {
   switch (type) {
     case 'handoff':
-      return '⚡ Context Handoff';
+      return 'Troca de modelo';
     case 'patch':
-      return 'Mutations staged';
+      return 'Diff preparado';
     case 'error':
-      return 'Failure';
+      return 'Falha';
     case 'system':
-      return 'System';
+      return 'Sistema';
     default:
       return 'Status';
   }
@@ -36,11 +36,11 @@ export function AgentTelemetry({ timeline, onOpenTerminal, running }: AgentTelem
     <section className="panel telemetry-panel">
       <div className="panel-heading">
         <div>
-          <span className="mono eyebrow">02 / AGENT TELEMETRY</span>
-          <h2>Agent Execution Log</h2>
+          <span className="mono eyebrow">ATIVIDADE</span>
+          <h2>Histórico da tarefa</h2>
         </div>
         <span className={`mono telemetry-state ${running ? 'is-running' : ''}`}>
-          {running ? '● live' : '○ idle'}
+          {running ? '● ao vivo' : '○ ocioso'}
         </span>
       </div>
 
@@ -59,14 +59,14 @@ export function AgentTelemetry({ timeline, onOpenTerminal, running }: AgentTelem
         ))}
         {entries.length === 0 ? (
           <li className="empty-state">
-            <span className="mono">No agent activity yet.</span>
+            <span className="mono">Nenhuma atividade ainda.</span>
           </li>
         ) : null}
       </ol>
 
       <div className="panel-footer">
         <button type="button" className="ghost-button" onClick={onOpenTerminal}>
-          Open terminal
+          Abrir terminal
         </button>
         <span className="mono muted">PTY • UNBUFFERED</span>
       </div>

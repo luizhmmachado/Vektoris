@@ -34,39 +34,39 @@ export function CommandBar({
       }}
     >
       <div className="command-label">
-        <span className="mono eyebrow">COMMAND INPUT</span>
-        <span className="mono command-session">FOLLOW-UP / SESSION {sessionId}</span>
+        <span className="mono eyebrow">ENVIAR OUTRO PROMPT</span>
+        <span className="mono command-session">SESSÃO {sessionId.slice(-8)}</span>
       </div>
 
       <div className="command-input">
         <input
           type="text"
           value={value}
-          placeholder="Instruct active agent or queue follow-up..."
+          placeholder="Descreva a mudança que você quer fazer…"
           onChange={handleChange}
-          aria-label="Agent instruction"
+          aria-label="Prompt para a IA"
         />
       </div>
 
       <div className="command-tools">
         <label className="mode-select mono">
-          <span className="sr-only">Routing mode</span>
+          <span className="sr-only">Modo de roteamento</span>
           <select
             value={mode}
             onChange={(event) => onModeChange(event.target.value === 'pinned' ? 'pinned' : 'auto')}
           >
-            <option value="auto">Auto Free Pool</option>
-            <option value="pinned">Pinned Model</option>
+            <option value="auto">Automático</option>
+            <option value="pinned">Modelo fixo</option>
           </select>
         </label>
 
         {running || busy ? (
-          <button type="button" className="action-button action-neutral" onClick={onCancel}>
-            Stop
+          <button type="button" className="action-button action-neutral command-stop" onClick={onCancel}>
+            Parar
           </button>
         ) : (
           <button type="submit" className="action-button action-send" disabled={busy || !value.trim()}>
-            Send <kbd>⌘↵</kbd>
+            Enviar prompt <kbd>⌘↵</kbd>
           </button>
         )}
       </div>

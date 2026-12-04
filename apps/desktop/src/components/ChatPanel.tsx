@@ -103,7 +103,7 @@ export function ChatPanel({
     <section className="panel chat-panel">
       <header className="chat-header">
         <div className="chat-heading">
-          <span className="mono eyebrow">CONVERSATION</span>
+          <span className="mono eyebrow">CONVERSA</span>
           <h2>{session?.title ?? 'Nova conversa'}</h2>
           <span className="mono chat-meta">
             {messages.length} mensagens · {activeProvider}

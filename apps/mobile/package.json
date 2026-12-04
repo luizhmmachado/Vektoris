@@ -23,6 +23,7 @@
   "devDependencies": {
     "@react-native-community/cli": "15.0.1",
     "@types/react": "~18.3.12",
+    "expo-modules-autolinking": "2.0.8",
     "typescript": "~5.3.3"
   }
 }

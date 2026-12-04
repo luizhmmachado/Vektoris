@@ -62,6 +62,8 @@ export function createAdapterFromPreset(
     ...(accountId === undefined ? {} : { accountId }),
     capabilities: preset.capabilities,
     ...(preset.extraHeaders === undefined ? {} : { extraHeaders: preset.extraHeaders }),
+    ...(preset.authHeader === undefined ? {} : { authHeader: preset.authHeader }),
+    ...(preset.authPrefix === undefined ? {} : { authPrefix: preset.authPrefix }),
     ...(runtime.timeoutMs === undefined ? {} : { timeoutMs: runtime.timeoutMs }),
     ...(runtime.fetchImpl === undefined ? {} : { fetchImpl: runtime.fetchImpl }),
     ...(runtime.clock === undefined ? {} : { clock: runtime.clock }),

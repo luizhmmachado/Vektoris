@@ -30,6 +30,9 @@ export interface ProviderPreset {
   freeTier: ProviderFreeTierInfo;
   docsUrl: string;
   extraHeaders?: Record<string, string>;
+  authHeader?: string;
+  authPrefix?: string;
+  models?: readonly string[];
   cli?: ProviderCliInfo;
   customType?: 'openai-compatible' | 'anthropic' | 'ollama';
 }
@@ -118,6 +121,41 @@ export const TIER_1_PRESETS: readonly ProviderPreset[] = [
  * Tier 2 — high-speed / high-quota free inference APIs.
  */
 export const TIER_2_PRESETS: readonly ProviderPreset[] = [
+  {
+    id: 'deepai',
+    displayName: 'DeepAI Code',
+    kind: 'cloud',
+    tier: 2,
+    transport: 'openai-compatible',
+    baseUrl: 'https://api.deepai.org/deepai_code',
+    defaultModel: 'glm-5.3-flash',
+    envVars: ['DEEPAI_API_KEY', 'DEEPAI_CODE_API_KEY'],
+    requiresApiKey: true,
+    capabilities: OPENAI_COMPATIBLE_FREE_CAPS,
+    freeTier: {
+      available: true,
+      notes:
+        'Conta DeepAI Code com modelos gratuitos (Claude Haiku, DeepSeek, GLM, Qwen e outros) e modelos pagos na mesma chave.',
+      requiresCard: false,
+    },
+    docsUrl: 'https://deepai.org/docs',
+    authHeader: 'Api-Key',
+    authPrefix: '',
+    models: [
+      'glm-5.3-flash',
+      'claude-haiku-5-5',
+      'deepai-cyber',
+      'deepseek-v4.1-flash',
+      'glyph-cluster',
+      'gpt-6-luna',
+      'mimo-2.6-pro',
+      'minimax-m3.1-flash',
+      'muse-ember',
+      'qwen-3.8-flash',
+      'claude-opus-5-5',
+      'gpt-6.2-astra',
+    ],
+  },
   {
     id: 'google-ai-studio',
     displayName: 'Google AI Studio (Gemini)',
@@ -267,7 +305,7 @@ export const TIER_2_PRESETS: readonly ProviderPreset[] = [
 
 /**
  * Signup-credit pools mentioned alongside DeepSeek. They are optional extras and are
- * not counted among the 11 curated free-tier presets.
+ * not counted among the curated free-tier presets.
  */
 export const FREE_CREDIT_PRESETS: readonly ProviderPreset[] = [
   {
@@ -427,7 +465,7 @@ export const PAID_PRESETS: readonly ProviderPreset[] = [
 ];
 
 /**
- * Exactly the 11 curated cloud free-tier routes required by the specification.
+ * Curated cloud free-tier routes, including DeepAI Code and the original eleven.
  */
 export const FREE_CLOUD_PRESETS: readonly ProviderPreset[] = [...TIER_1_PRESETS, ...TIER_2_PRESETS];
 

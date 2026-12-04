@@ -6,6 +6,7 @@ use crate::error::{CoreError, CoreResult};
 /// agree on provider priority out of the box.
 pub const DEFAULT_PROVIDER_ORDER: &[&str] = &[
     "openrouter",
+    "deepai",
     "google-ai-studio",
     "cerebras",
     "groq",
@@ -250,9 +251,9 @@ mod tests {
     #[test]
     fn default_chain_matches_the_type_script_order() {
         let chain = ChainConfig::default_chain();
-        assert_eq!(chain.entries.len(), 12);
+        assert_eq!(chain.entries.len(), 13);
         assert_eq!(chain.entries[0].provider_id, "openrouter");
-        assert_eq!(chain.entries[11].provider_id, "ollama");
+        assert_eq!(chain.entries[12].provider_id, "ollama");
         assert!(chain.entries.iter().all(|entry| entry.enabled));
         chain.validate().expect("valid");
     }
@@ -292,7 +293,7 @@ mod tests {
         let mut ids = chain.ids();
         ids.swap(0, 1);
         chain.reorder(&ids).expect("reorder");
-        assert_eq!(chain.entries[0].provider_id, "google-ai-studio");
+        assert_eq!(chain.entries[0].provider_id, "deepai");
 
         ids.push("extra".to_string());
         assert!(chain.reorder(&ids).is_err());
@@ -305,7 +306,7 @@ mod tests {
             .set_model("groq", Some("llama-3.3-70b".to_string()))
             .expect("model");
         chain.merge_missing(&["huggingface".to_string(), "groq".to_string()]);
-        assert_eq!(chain.entries.len(), 13);
+        assert_eq!(chain.entries.len(), 14);
         assert_eq!(
             chain.get("groq").expect("groq").model.as_deref(),
             Some("llama-3.3-70b")

@@ -1,6 +1,7 @@
 {
   "defaultChain": [
     "openrouter",
+    "deepai",
     "google-ai-studio",
     "cerebras",
     "groq",
@@ -17,6 +18,7 @@
     "openrouter",
     "github-models",
     "huggingface",
+    "deepai",
     "google-ai-studio",
     "cerebras",
     "groq",
@@ -40,7 +42,7 @@
       ],
       "requiresApiKey": true,
       "capabilities": {
-        "streaming": false,
+        "streaming": true,
         "tools": true,
         "structuredOutputs": true,
         "jsonMode": true
@@ -70,7 +72,7 @@
       ],
       "requiresApiKey": true,
       "capabilities": {
-        "streaming": false,
+        "streaming": true,
         "tools": true,
         "structuredOutputs": true,
         "jsonMode": true
@@ -96,7 +98,7 @@
       ],
       "requiresApiKey": true,
       "capabilities": {
-        "streaming": false,
+        "streaming": true,
         "tools": true,
         "structuredOutputs": true,
         "jsonMode": true
@@ -107,6 +109,48 @@
         "requiresCard": false
       },
       "docsUrl": "https://huggingface.co/docs/inference-providers"
+    },
+    {
+      "id": "deepai",
+      "displayName": "DeepAI Code",
+      "kind": "cloud",
+      "tier": 2,
+      "transport": "openai-compatible",
+      "baseUrl": "https://api.deepai.org/deepai_code",
+      "defaultModel": "glm-5.3-flash",
+      "envVars": [
+        "DEEPAI_API_KEY",
+        "DEEPAI_CODE_API_KEY"
+      ],
+      "requiresApiKey": true,
+      "capabilities": {
+        "streaming": true,
+        "tools": true,
+        "structuredOutputs": true,
+        "jsonMode": true
+      },
+      "freeTier": {
+        "available": true,
+        "notes": "Conta DeepAI Code com modelos gratuitos (Claude Haiku, DeepSeek, GLM, Qwen e outros) e modelos pagos na mesma chave.",
+        "requiresCard": false
+      },
+      "docsUrl": "https://deepai.org/docs",
+      "authHeader": "Api-Key",
+      "authPrefix": "",
+      "models": [
+        "glm-5.3-flash",
+        "claude-haiku-5-5",
+        "deepai-cyber",
+        "deepseek-v4.1-flash",
+        "glyph-cluster",
+        "gpt-6-luna",
+        "mimo-2.6-pro",
+        "minimax-m3.1-flash",
+        "muse-ember",
+        "qwen-3.8-flash",
+        "claude-opus-5-5",
+        "gpt-6.2-astra"
+      ]
     },
     {
       "id": "google-ai-studio",
@@ -123,7 +167,7 @@
       ],
       "requiresApiKey": true,
       "capabilities": {
-        "streaming": false,
+        "streaming": true,
         "tools": true,
         "structuredOutputs": true,
         "jsonMode": true
@@ -148,7 +192,7 @@
       ],
       "requiresApiKey": true,
       "capabilities": {
-        "streaming": false,
+        "streaming": true,
         "tools": true,
         "structuredOutputs": true,
         "jsonMode": true
@@ -173,7 +217,7 @@
       ],
       "requiresApiKey": true,
       "capabilities": {
-        "streaming": false,
+        "streaming": true,
         "tools": true,
         "structuredOutputs": true,
         "jsonMode": true
@@ -199,7 +243,7 @@
       ],
       "requiresApiKey": true,
       "capabilities": {
-        "streaming": false,
+        "streaming": true,
         "tools": true,
         "structuredOutputs": true,
         "jsonMode": true
@@ -224,7 +268,7 @@
       ],
       "requiresApiKey": true,
       "capabilities": {
-        "streaming": false,
+        "streaming": true,
         "tools": true,
         "structuredOutputs": true,
         "jsonMode": true
@@ -251,7 +295,7 @@
       "requiresApiKey": true,
       "requiresAccountId": true,
       "capabilities": {
-        "streaming": false,
+        "streaming": true,
         "tools": true,
         "structuredOutputs": true,
         "jsonMode": true
@@ -277,7 +321,7 @@
       ],
       "requiresApiKey": true,
       "capabilities": {
-        "streaming": false,
+        "streaming": true,
         "tools": true,
         "structuredOutputs": true,
         "jsonMode": true
@@ -302,7 +346,7 @@
       ],
       "requiresApiKey": true,
       "capabilities": {
-        "streaming": false,
+        "streaming": true,
         "tools": true,
         "structuredOutputs": true,
         "jsonMode": true
@@ -327,7 +371,7 @@
       ],
       "requiresApiKey": true,
       "capabilities": {
-        "streaming": false,
+        "streaming": true,
         "tools": true,
         "structuredOutputs": true,
         "jsonMode": true
@@ -352,7 +396,7 @@
       ],
       "requiresApiKey": true,
       "capabilities": {
-        "streaming": false,
+        "streaming": true,
         "tools": true,
         "structuredOutputs": true,
         "jsonMode": true
@@ -491,7 +535,7 @@
       ],
       "requiresApiKey": true,
       "capabilities": {
-        "streaming": false,
+        "streaming": true,
         "tools": true,
         "structuredOutputs": true,
         "jsonMode": true

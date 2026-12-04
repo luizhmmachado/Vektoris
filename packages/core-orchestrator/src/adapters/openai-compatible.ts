@@ -35,6 +35,8 @@ export interface OpenAiCompatibleAdapterConfig {
   accountId?: string;
   capabilities?: Partial<ProviderCapabilities>;
   extraHeaders?: Record<string, string>;
+  authHeader?: string;
+  authPrefix?: string;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
   clock?: Clock;
@@ -161,6 +163,8 @@ export class OpenAiCompatibleAdapter implements LLMProviderAdapter {
   protected readonly requiresApiKey: boolean;
   protected readonly requiresAccountId: boolean;
   protected readonly extraHeaders: Record<string, string>;
+  protected readonly authHeader: string;
+  protected readonly authPrefix: string;
   protected readonly timeoutMs: number;
   protected readonly fetchImpl: typeof fetch;
   protected readonly clock: Clock;
@@ -178,6 +182,8 @@ export class OpenAiCompatibleAdapter implements LLMProviderAdapter {
     this.requiresApiKey = config.requiresApiKey ?? true;
     this.requiresAccountId = config.requiresAccountId ?? false;
     this.extraHeaders = config.extraHeaders ?? {};
+    this.authHeader = config.authHeader ?? 'Authorization';
+    this.authPrefix = config.authPrefix ?? 'Bearer ';
     this.timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.fetchImpl = config.fetchImpl ?? globalThis.fetch;
     this.clock = config.clock ?? systemClock;
@@ -214,7 +220,7 @@ export class OpenAiCompatibleAdapter implements LLMProviderAdapter {
       ...this.extraHeaders,
     };
     const key = this.resolveApiKey(context);
-    if (key) headers.Authorization = `Bearer ${key}`;
+    if (key) headers[this.authHeader] = `${this.authPrefix}${key}`;
     return headers;
   }
 

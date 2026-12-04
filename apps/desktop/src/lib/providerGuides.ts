@@ -126,6 +126,16 @@ const PROVIDER_GUIDES: Record<string, ProviderGuide> = {
       'Copie a chave e cole em Credenciais.',
     ],
   },
+  deepai: {
+    keyUrl: 'https://deepai.org/dashboard/profile',
+    docsUrl: 'https://deepai.org/docs',
+    steps: [
+      'Crie a conta em deepai.org e confirme o e-mail.',
+      'Abra o dashboard, seção Profile, e copie sua API key.',
+      'Cole a chave em Credenciais. O Vektoris envia no header Api-Key, como a API da DeepAI espera.',
+    ],
+    note: 'Os modelos gratuitos e pagos usam a mesma chave. Comece por glm-5.3-flash ou deepseek-v4.1-flash; para escolher outro, edite o campo de modelo na Cadeia de IAs.',
+  },
   sambanova: {
     keyUrl: 'https://cloud.sambanova.ai/apis',
     docsUrl: 'https://docs.sambanova.ai',

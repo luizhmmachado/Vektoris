@@ -273,6 +273,28 @@ describe('OpenAiCompatibleAdapter model discovery and templating', () => {
     ]);
   });
 
+
+  it('supports providers that authenticate with a custom header', async () => {
+    const fetchMock = vi.fn(async () =>
+      jsonResponse({
+        model: 'glm-5.3-flash',
+        choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }],
+      }),
+    );
+    const adapter = makeAdapter(fetchMock as unknown as typeof fetch, {
+      id: 'deepai',
+      baseUrl: 'https://api.deepai.org/deepai_code',
+      apiKey: 'deepai-uuid',
+      authHeader: 'Api-Key',
+      authPrefix: '',
+    });
+    await adapter.complete({ messages });
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe('https://api.deepai.org/deepai_code/chat/completions');
+    expect((init as RequestInit).headers).toMatchObject({ 'Api-Key': 'deepai-uuid' });
+    expect((init as RequestInit).headers).not.toHaveProperty('Authorization');
+  });
+
   it('builds bodies without optional fields for minimal requests', () => {
     const body = buildChatCompletionsBody(
       { messages: [{ role: 'user', content: 'Fix the bug.' }] },

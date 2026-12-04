@@ -15,6 +15,7 @@ const EXPECTED_FREE_CLOUD_IDS = [
   'openrouter',
   'github-models',
   'huggingface',
+  'deepai',
   'google-ai-studio',
   'cerebras',
   'groq',
@@ -26,9 +27,9 @@ const EXPECTED_FREE_CLOUD_IDS = [
 ];
 
 describe('curated provider presets', () => {
-  it('ships exactly the 11 required cloud free-tier presets', () => {
+  it('ships the curated cloud free-tier presets including DeepAI', () => {
     expect(FREE_CLOUD_PRESETS.map((preset) => preset.id)).toEqual(EXPECTED_FREE_CLOUD_IDS);
-    expect(FREE_CLOUD_PRESETS).toHaveLength(11);
+    expect(FREE_CLOUD_PRESETS).toHaveLength(12);
 
     for (const preset of FREE_CLOUD_PRESETS) {
       expect(preset.transport).toBe('openai-compatible');
@@ -66,6 +67,18 @@ describe('curated provider presets', () => {
       baseUrl: 'http://localhost:11434/v1',
     });
     expect(getPreset('cloudflare-workers-ai')?.requiresAccountId).toBe(true);
+    expect(getPreset('deepai')).toMatchObject({
+      kind: 'cloud',
+      transport: 'openai-compatible',
+      requiresApiKey: true,
+      authHeader: 'Api-Key',
+      authPrefix: '',
+      defaultModel: 'glm-5.3-flash',
+      baseUrl: 'https://api.deepai.org/deepai_code',
+    });
+    expect(getPreset('deepai')?.models).toEqual(
+      expect.arrayContaining(['deepseek-v4.1-flash', 'claude-haiku-5-5', 'gpt-6.2-astra']),
+    );
   });
 
   it('keeps the default fallback chain resolvable in priority order', () => {
@@ -76,10 +89,10 @@ describe('curated provider presets', () => {
     }
     expect(chain.ids.slice(0, 5)).toEqual([
       'openrouter',
+      'deepai',
       'google-ai-studio',
       'cerebras',
       'groq',
-      'github-models',
     ]);
     expect(chain.ids).toContain('opencode-cli');
     expect(chain.ids).toContain('codex-cli');
@@ -89,7 +102,7 @@ describe('curated provider presets', () => {
   it('exposes tier and free-cloud registry views', () => {
     const registry = new PresetRegistry();
     expect(registry.list()).toHaveLength(ALL_PRESETS.length);
-    expect(registry.freeCloud()).toHaveLength(11);
+    expect(registry.freeCloud()).toHaveLength(12);
     expect(registry.byTier(1)).toHaveLength(3);
     expect(registry.byTier(2).length).toBeGreaterThanOrEqual(8);
     expect(registry.cli().map((preset) => preset.id)).toEqual(['opencode-cli', 'codex-cli']);

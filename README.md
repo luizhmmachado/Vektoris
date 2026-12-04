@@ -56,6 +56,7 @@ Approve/Deny review.
 | Cancel in-flight cloud or CLI runs from the streaming header / command bar   | Done   |
 | Cloud HTTP proxied through Rust, with credentials injected from the keyring  | Done   |
 | Pairing survives restarts and the phone keeps an offline conversation cache  | Done   |
+| Desktop/Android notifications when the selected AI finishes, without paid push | Done |
 | Shadow baseline advances after patches are applied, avoiding repeated diffs  | Done   |
 
 ## Repository layout
@@ -278,6 +279,26 @@ does not expose credentials; pairing uses a persistent session token whose paylo
 advertises a 30-day expiry. The phone stores the pairing payload plus chat/session/patch
 snapshots in AsyncStorage, reconnects automatically on launch, and keeps the conversation
 visible read-only while offline.
+
+## Conclusão da IA e notificações
+
+Every final assistant message (non-empty content and no pending tool calls) emits an
+OS notification. The desktop listens to the Tauri `vektoris://chat` event and uses the
+local Tauri notification plugin; it does not need a browser tab or a push subscription.
+
+The Android companion uses a local foreground service (`remoteMessaging` type) inside
+the installed APK. It subscribes directly to the same authenticated LAN WebSocket used by
+the chat, reconnects with backoff, survives the app being swiped away, and resumes after a
+phone reboot or a desktop restart. Completion notifications are created with Android's
+`NotificationManager`; there is no Firebase, Expo push, OneSignal or paid notification
+service. The phone suppresses the banner while the app is visible, and the toggle above the
+chat can disable both the service and the notifications. Android 13+ asks for the
+`POST_NOTIFICATIONS` runtime permission when notifications are first enabled.
+
+This remains a LAN feature: the phone must be able to reach the desktop bridge. If the
+desktop is offline, the service shows a reconnecting foreground notification and retries
+until the bridge returns. Expo Go cannot load the custom native module; background
+notifications require the Android APK produced by the release workflow.
 
 ## Provider pool
 

@@ -1,5 +1,17 @@
 import { useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
-import { FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  AppState,
+  FlatList,
+  PermissionsAndroid,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  type AppStateStatus,
+} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { StatusBar } from 'expo-status-bar';
@@ -16,6 +28,12 @@ import {
   type SessionChatMessage,
   highlightCodeLine,
 } from '@vektoris/shared-protocol';
+import {
+  notificationsAvailable,
+  setAppVisible,
+  startNotificationService,
+  stopNotificationService,
+} from 'vektoris-notifications';
 import { chatStyles } from './chatStyles';
 
 const colors = { bg: '#14171c', panel: '#191d24', elevated: '#222831', line: '#343c48', text: '#eceef2', muted: '#a9b0ba', green: '#70c981', accent: '#bacdf8', red: '#e97873', amber: '#d29922' };
@@ -30,6 +48,7 @@ const STORAGE_KEYS = {
   chat: 'vektoris.mobile.chat.v1',
   sessions: 'vektoris.mobile.sessions.v1',
   patches: 'vektoris.mobile.patches.v1',
+  notifications: 'vektoris.mobile.notifications.v1',
 } as const;
 
 function parseStored<T>(value: string | null | undefined, fallback: T): T {
@@ -78,12 +97,77 @@ export default function App() {
   const [sending, setSending] = useState(false);
   const [restoring, setRestoring] = useState(true);
   const [connectionError, setConnectionError] = useState<string | null>(null);
+  const [notificationsEnabled, setNotificationsEnabled] = useState(true);
+  const notificationsEnabledRef = useRef(true);
   const transport = useRef<LanWebSocketTransport | null>(null);
   const chatRef = useRef<ChatSessionDetail | null>(null);
   const messagesRef = useRef<ScrollView | null>(null);
   chatRef.current = chat;
 
   const addFeed = (line: string) => setFeed((current) => [line, ...current].slice(0, 40));
+
+  const persistNotificationPreference = async (enabled: boolean) => {
+    notificationsEnabledRef.current = enabled;
+    setNotificationsEnabled(enabled);
+    await AsyncStorage.setItem(STORAGE_KEYS.notifications, enabled ? 'true' : 'false').catch(
+      () => undefined,
+    );
+  };
+
+  const ensureAndroidNotificationPermission = async (): Promise<boolean> => {
+    if (Platform.OS !== 'android') return false;
+    if (Number(Platform.Version) < 33) return true;
+    const permission = 'android.permission.POST_NOTIFICATIONS' as Parameters<
+      typeof PermissionsAndroid.check
+    >[0];
+    try {
+      if (await PermissionsAndroid.check(permission)) return true;
+      return (await PermissionsAndroid.request(permission)) === PermissionsAndroid.RESULTS.GRANTED;
+    } catch {
+      return false;
+    }
+  };
+
+  const startNotificationsFor = async (
+    nextPairing: PairingPayload,
+    announce = false,
+  ): Promise<void> => {
+    if (!notificationsEnabledRef.current) return;
+    if (Platform.OS !== 'android' || !notificationsAvailable) {
+      if (announce) addFeed('Notificações em segundo plano exigem o APK Android do Vektoris.');
+      return;
+    }
+    if (!(await ensureAndroidNotificationPermission())) {
+      await persistNotificationPreference(false);
+      if (announce) {
+        addFeed('Permissão de notificações negada. Ative nas configurações do Android.');
+      }
+      return;
+    }
+    try {
+      const wsUrl = `ws://${nextPairing.ip}:${nextPairing.port}/ws?sessionToken=${encodeURIComponent(nextPairing.sessionToken)}`;
+      await startNotificationService(wsUrl, nextPairing.workspaceName);
+      setAppVisible(AppState.currentState === 'active');
+      if (announce) addFeed('Notificações ativas: avisamos quando a IA concluir.');
+    } catch (error) {
+      if (announce) addFeed(`Não foi possível ativar notificações: ${String(error)}`);
+    }
+  };
+
+  const toggleNotifications = async () => {
+    const next = !notificationsEnabledRef.current;
+    await persistNotificationPreference(next);
+    if (!next) {
+      await stopNotificationService();
+      addFeed('Notificações desativadas.');
+      return;
+    }
+    if (!pairing) {
+      addFeed('Conecte ao desktop para ativar as notificações.');
+      return;
+    }
+    await startNotificationsFor(pairing, true);
+  };
 
   const connect = async (
     nextPairing: PairingPayload,
@@ -171,6 +255,11 @@ export default function App() {
     if (options.persist !== false) {
       await AsyncStorage.setItem(STORAGE_KEYS.pairing, JSON.stringify(nextPairing)).catch(() => undefined);
     }
+    if (notificationsEnabledRef.current) {
+      void startNotificationsFor(nextPairing);
+    } else {
+      void stopNotificationService();
+    }
     addFeed(`Conectado a ${nextPairing.workspaceName}`);
   };
 
@@ -190,6 +279,7 @@ export default function App() {
 
   const forgetDesktop = () => {
     void transport.current?.disconnect();
+    void stopNotificationService();
     setPairing(null);
     setConnected(false);
     setChat(null);
@@ -237,6 +327,9 @@ export default function App() {
       const entries = await AsyncStorage.multiGet(Object.values(STORAGE_KEYS));
       if (!active) return;
       const stored = Object.fromEntries(entries) as Record<string, string | null>;
+      const notificationsOn = stored[STORAGE_KEYS.notifications] !== 'false';
+      notificationsEnabledRef.current = notificationsOn;
+      setNotificationsEnabled(notificationsOn);
       setSessions(parseStored<ChatSessionSummary[]>(stored[STORAGE_KEYS.sessions], []));
       setChat(parseStored<ChatSessionDetail | null>(stored[STORAGE_KEYS.chat], null));
       setPatches(parseStored<PatchSummary[]>(stored[STORAGE_KEYS.patches], []));
@@ -258,6 +351,13 @@ export default function App() {
     return () => {
       active = false;
     };
+  }, []);
+
+  useEffect(() => {
+    const applyVisibility = (state: AppStateStatus) => setAppVisible(state === 'active');
+    applyVisibility(AppState.currentState);
+    const subscription = AppState.addEventListener('change', applyVisibility);
+    return () => subscription.remove();
   }, []);
 
   useEffect(() => {
@@ -324,6 +424,27 @@ export default function App() {
         </View>
         <View style={[styles.dot, connected ? styles.online : styles.offline]} />
       </View>
+      {pairing ? (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => void toggleNotifications()}
+          style={styles.notificationRow}
+        >
+          <View
+            style={[
+              styles.notificationDot,
+              notificationsEnabled && notificationsAvailable && styles.notificationDotOn,
+            ]}
+          />
+          <Text style={styles.notificationText}>
+            {!notificationsAvailable
+              ? 'Notificações em segundo plano exigem o APK Android'
+              : notificationsEnabled
+                ? 'Notificações ativas · avisamos quando a IA concluir'
+                : 'Notificações desligadas · toque para ativar'}
+          </Text>
+        </Pressable>
+      ) : null}
       {restoring && !pairing ? (
         <View style={styles.card}>
           <Text style={styles.section}>Abrindo histórico salvo…</Text>
@@ -521,4 +642,9 @@ export default function App() {
 const styles = StyleSheet.create({ screen: { flex: 1, backgroundColor: colors.bg, padding: 20, paddingTop: 54 },
   brandRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   brandMark: { width: 38, height: 38, borderRadius: 8, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
-  brandMarkText: { color: '#18243a', fontSize: 21, fontWeight: '700' }, camera: { flex: 1, backgroundColor: colors.bg }, cameraHint: { position: 'absolute', bottom: 48, left: 20, right: 20, padding: 20, borderRadius: 16, backgroundColor: '#111318ee' }, header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }, kicker: { color: colors.muted, fontSize: 9, letterSpacing: 1.1 }, title: { color: colors.text, fontSize: 23, fontWeight: '600', marginTop: 3, letterSpacing: -0.4 }, section: { color: colors.text, fontSize: 16, fontWeight: '600', marginBottom: 8 }, sectionLabel: { color: colors.muted, fontSize: 9, letterSpacing: 1.1, marginTop: 22, marginBottom: 10 }, muted: { color: colors.muted, lineHeight: 20 }, offlineText: { color: colors.amber, lineHeight: 20, marginTop: 8 }, text: { color: colors.text }, card: { backgroundColor: colors.panel, borderColor: colors.line, borderWidth: 1, borderRadius: 10, padding: 16, marginBottom: 14 }, primary: { backgroundColor: colors.accent, padding: 13, borderRadius: 8, alignItems: 'center', marginTop: 16 }, primarySmall: { backgroundColor: colors.accent, paddingHorizontal: 14, borderRadius: 8, justifyContent: 'center' }, buttonText: { color: '#18243a', fontWeight: '600' }, secondary: { borderColor: colors.line, borderWidth: 1, padding: 13, borderRadius: 8, alignItems: 'center', marginTop: 10 }, input: { backgroundColor: '#111315', color: colors.text, borderColor: colors.line, borderWidth: 1, borderRadius: 8, padding: 12, marginTop: 12, minHeight: 48 }, promptRow: { flexDirection: 'row', gap: 8 }, promptInput: { flex: 1, marginTop: 0 }, dot: { width: 10, height: 10, borderRadius: 10 }, online: { backgroundColor: colors.green }, offline: { backgroundColor: colors.red }, patch: { backgroundColor: colors.panel, borderBottomColor: colors.line, borderBottomWidth: 1, paddingVertical: 14, flexDirection: 'row', justifyContent: 'space-between', gap: 12 }, patchCopy: { flex: 1 }, patchHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }, diff: { maxHeight: 260, backgroundColor: '#0f1114', marginTop: 12, padding: 10 }, diffText: { color: colors.text, fontFamily: 'monospace', fontSize: 11 }, syntaxkeyword: { color: '#bacdf8' }, syntaxstring: { color: '#c6e7ce' }, syntaxnumber: { color: '#ebc589' }, syntaxcomment: { color: '#7d8590' }, syntaxpunctuation: { color: '#a9b0ba' }, syntaxplain: { color: colors.text }, addition: { color: '#70c981' }, deletion: { color: '#e97873' }, patchActions: { flexDirection: 'row', alignItems: 'center', gap: 14 }, approve: { color: colors.green, fontWeight: '600' }, deny: { color: colors.red, fontWeight: '600' }, feed: { color: colors.muted, paddingVertical: 5 } });
+  brandMarkText: { color: '#18243a', fontSize: 21, fontWeight: '700' }, camera: { flex: 1, backgroundColor: colors.bg }, cameraHint: { position: 'absolute', bottom: 48, left: 20, right: 20, padding: 20, borderRadius: 16, backgroundColor: '#111318ee' }, header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }, kicker: { color: colors.muted, fontSize: 9, letterSpacing: 1.1 }, title: { color: colors.text, fontSize: 23, fontWeight: '600', marginTop: 3, letterSpacing: -0.4 }, section: { color: colors.text, fontSize: 16, fontWeight: '600', marginBottom: 8 }, sectionLabel: { color: colors.muted, fontSize: 9, letterSpacing: 1.1, marginTop: 22, marginBottom: 10 }, muted: { color: colors.muted, lineHeight: 20 }, offlineText: { color: colors.amber, lineHeight: 20, marginTop: 8 }, text: { color: colors.text }, card: { backgroundColor: colors.panel, borderColor: colors.line, borderWidth: 1, borderRadius: 10, padding: 16, marginBottom: 14 }, primary: { backgroundColor: colors.accent, padding: 13, borderRadius: 8, alignItems: 'center', marginTop: 16 }, primarySmall: { backgroundColor: colors.accent, paddingHorizontal: 14, borderRadius: 8, justifyContent: 'center' }, buttonText: { color: '#18243a', fontWeight: '600' }, secondary: { borderColor: colors.line, borderWidth: 1, padding: 13, borderRadius: 8, alignItems: 'center', marginTop: 10 }, input: { backgroundColor: '#111315', color: colors.text, borderColor: colors.line, borderWidth: 1, borderRadius: 8, padding: 12, marginTop: 12, minHeight: 48 }, promptRow: { flexDirection: 'row', gap: 8 }, promptInput: { flex: 1, marginTop: 0 }, dot: { width: 10, height: 10, borderRadius: 10 }, online: { backgroundColor: colors.green }, offline: { backgroundColor: colors.red }, patch: { backgroundColor: colors.panel, borderBottomColor: colors.line, borderBottomWidth: 1, paddingVertical: 14, flexDirection: 'row', justifyContent: 'space-between', gap: 12 }, patchCopy: { flex: 1 }, patchHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }, diff: { maxHeight: 260, backgroundColor: '#0f1114', marginTop: 12, padding: 10 }, diffText: { color: colors.text, fontFamily: 'monospace', fontSize: 11 }, syntaxkeyword: { color: '#bacdf8' }, syntaxstring: { color: '#c6e7ce' }, syntaxnumber: { color: '#ebc589' }, syntaxcomment: { color: '#7d8590' }, syntaxpunctuation: { color: '#a9b0ba' }, syntaxplain: { color: colors.text }, addition: { color: '#70c981' }, deletion: { color: '#e97873' }, patchActions: { flexDirection: 'row', alignItems: 'center', gap: 14 }, approve: { color: colors.green, fontWeight: '600' }, deny: { color: colors.red, fontWeight: '600' }, feed: { color: colors.muted, paddingVertical: 5 },
+  notificationRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 14, paddingHorizontal: 2 },
+  notificationDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: colors.muted },
+  notificationDotOn: { backgroundColor: colors.green },
+  notificationText: { color: colors.muted, fontSize: 11, flex: 1 },
+});

@@ -17,7 +17,7 @@ Approve/Deny review.
 | ------------------------------------------------------------------------- | ------ |
 | pnpm + Turborepo monorepo, strict TypeScript                              | Done   |
 | `packages/shared-protocol` (Zod schemas + transport contracts)            | Done   |
-| 11 curated cloud free-tier provider presets                               | Done   |
+| 12 curated cloud free-tier provider presets                               | Done   |
 | OpenAI-compatible adapter with HTTP 429/402/503/504 classification        | Done   |
 | Dynamic OpenRouter `:free` model discovery (`pricing.prompt === "0"`)     | Done   |
 | Embedded CLI interfaces for OpenCode (Zen free) and Codex (ChatGPT OAuth) | Done   |
@@ -140,13 +140,13 @@ directory is a git repository; otherwise use **Open workspace**.
 
 ### Using the app
 
-1. Open **Settings → Guia** (it opens automatically until a key is configured). It has a
-   three-step tutorial, a direct link to the key page of every built-in provider, free-tier
-   notes, and Claude/OpenAI examples that prefill the custom-provider form. Cloudflare asks
-   for the Account ID together with the API token.
+1. Open **Gerenciar IAs → Guia** (it opens automatically until a key is configured). It has
+   a three-step tutorial, a direct link to the key page of every built-in provider, free-tier
+   notes, DeepAI model suggestions, and Claude/OpenAI examples that prefill the custom-provider
+   form. Cloudflare asks for the Account ID together with the API token.
 2. Save each key in **Settings → Credentials**, then enable and reorder the ready providers
-   in **Provider chain**. OpenCode/Codex use their own OAuth login from **Runtime** instead
-   of an API key.
+   in **Cadeia de IAs**. OpenCode/Codex use their own OAuth login from **Runtime** instead of
+   an API key. DeepAI keys are stored the same way and sent only by the native Rust proxy.
 3. The center column opens on **Conversa**. Send a prompt; the orchestrator picks the first
    healthy provider. If it is rate-limited, out of quota, times out or is unavailable, the
    context is handed to the next provider automatically.
@@ -224,7 +224,7 @@ pnpm providers:export   # writes apps/desktop/src-tauri/resources/providers.json
 ```
 
 The file is embedded into the Rust binary with `include_str!`, so the shell and the
-orchestrator always expose the same 11 free cloud routes and the same CLI definitions.
+orchestrator always expose the same 12 free cloud routes and the same CLI definitions.
 
 ### Review UI (`apps/desktop/src`)
 
@@ -281,13 +281,14 @@ visible read-only while offline.
 
 ## Provider pool
 
-Exactly 11 curated cloud free-tier routes are shipped:
+Twelve curated cloud free-tier routes are shipped:
 
 | Tier | Provider                | Default model                         | Credential                                       |
 | ---- | ----------------------- | ------------------------------------- | ------------------------------------------------ |
 | 1    | OpenRouter Free Router  | `openrouter/free`                     | `OPENROUTER_API_KEY`                             |
 | 1    | GitHub Models           | `gpt-4o-mini`                         | `GITHUB_MODELS_TOKEN` / `GITHUB_TOKEN`           |
 | 1    | Hugging Face Serverless | `Qwen/Qwen2.5-Coder-32B-Instruct`     | `HF_TOKEN`                                       |
+| 2    | DeepAI Code             | `glm-5.3-flash`                       | `DEEPAI_API_KEY`                                 |
 | 2    | Google AI Studio        | `gemini-2.5-flash`                    | `GEMINI_API_KEY`                                 |
 | 2    | Cerebras                | `gpt-oss-120b`                        | `CEREBRAS_API_KEY`                               |
 | 2    | Groq                    | `llama-3.3-70b-versatile`             | `GROQ_API_KEY`                                   |
@@ -297,7 +298,13 @@ Exactly 11 curated cloud free-tier routes are shipped:
 | 2    | Cohere Trial            | `command-a-03-2025`                   | `COHERE_API_KEY`                                 |
 | 2    | DeepSeek Direct         | `deepseek-chat`                       | `DEEPSEEK_API_KEY`                               |
 
-Optional extras (not counted in the 11): SambaNova and Together AI free-credit pools.
+DeepAI Code uses the native `POST /deepai_code/chat/completions` endpoint with the
+`Api-Key: <key>` header (not `Authorization: Bearer`). The curated model list includes the
+free `glm-5.3-flash`, `deepseek-v4.1-flash`, `claude-haiku-5-5`, `qwen-3.8-flash` and the paid
+`claude-opus-5-5` / `gpt-6.2-astra`. Model IDs autocomplete in **Cadeia de IAs** and can be
+overridden per entry.
+
+Optional extras (not counted in the twelve): SambaNova and Together AI free-credit pools.
 
 Tier 3 adds the embedded CLIs and local/paid targets:
 
@@ -316,7 +323,7 @@ Override the lookup with `VEKTORIS_OPENCODE_BIN` / `VEKTORIS_CODEX_BIN`.
 Default priority chain:
 
 ```text
-OpenRouter → Google AI Studio → Cerebras → Groq → GitHub Models
+OpenRouter → DeepAI Code → Google AI Studio → Cerebras → Groq → GitHub Models
 → OpenCode CLI → Codex CLI → NVIDIA NIM → Mistral
 → Cloudflare Workers AI → Paid OpenAI → Ollama
 ```

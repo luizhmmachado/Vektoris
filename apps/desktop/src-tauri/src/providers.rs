@@ -39,10 +39,12 @@ pub fn provider_display_name(provider_id: &str) -> String {
 
 pub fn provider_is_cli(provider_id: &str) -> bool {
     catalog().providers.iter().any(|provider| {
-        provider["id"].as_str() == Some(provider_id) && provider["transport"].as_str() == Some("cli")
+        provider["id"].as_str() == Some(provider_id)
+            && provider["transport"].as_str() == Some("cli")
     })
 }
 
+#[allow(dead_code)] // Used by the provider catalog tests and kept for future callers.
 pub fn provider_requires_api_key(provider_id: &str) -> bool {
     catalog()
         .providers

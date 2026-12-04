@@ -6,16 +6,25 @@ use tauri::{AppHandle, Emitter, State};
 use uuid::Uuid;
 use vektoris_core::chain::ChainConfig;
 use vektoris_core::cli::{login_spec, run_pty, run_spec, PtyControl};
-use vektoris_core::credentials::{CredentialStatus, CredentialStore};
+use vektoris_core::credentials::CredentialStatus;
 use vektoris_core::patch::{ApplyOutcome, HunkDecision, PatchRecord, PatchStatus};
 use vektoris_core::worktree::ShadowWorktree;
 
 use crate::bridge::pairing_qr_base64;
-use crate::providers::{provider_display_name, provider_exists, provider_ids_requiring_api_key, provider_is_cli};
-use crate::state::{
-    now, AppState, BootstrapPayload, TimelineEntry, EVENT_AGENT_OUTPUT, EVENT_PATCHES,
-    EVENT_CLI_HANDOFF, EVENT_STATUS, EVENT_TIMELINE, EVENT_TOAST,
+use crate::providers::{
+    provider_display_name, provider_exists, provider_ids_requiring_api_key, provider_is_cli,
 };
+use crate::state::{
+    now, AppState, BootstrapPayload, TimelineEntry, EVENT_AGENT_OUTPUT, EVENT_CLI_HANDOFF,
+    EVENT_PATCHES, EVENT_PROCESS_EXIT, EVENT_STATUS, EVENT_TIMELINE, EVENT_TOAST,
+};
+
+fn emit_process_exit(app: &AppHandle, process_id: &str, exit_code: i32) {
+    let _ = app.emit(
+        EVENT_PROCESS_EXIT,
+        serde_json::json!({ "processId": process_id, "exitCode": exit_code }),
+    );
+}
 
 fn emit_agent_output(app: &AppHandle, process_id: &str, chunk: &[u8]) {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -31,7 +40,8 @@ fn emit_agent_output(app: &AppHandle, process_id: &str, chunk: &[u8]) {
     );
 }
 
-fn parse_hunk_decision(value: &str) -> Result<HunkDecision, String> {    match value {
+fn parse_hunk_decision(value: &str) -> Result<HunkDecision, String> {
+    match value {
         "approved" | "approve" => Ok(HunkDecision::Approved),
         "denied" | "deny" => Ok(HunkDecision::Denied),
         "pending" | "reset" => Ok(HunkDecision::Pending),
@@ -65,6 +75,38 @@ fn emit_timeline(app: &AppHandle, entry: &TimelineEntry) {
 fn emit_status(app: &AppHandle, state: &AppState) {
     if let Ok(workspace) = state.lock_workspace() {
         let _ = app.emit(EVENT_STATUS, workspace.task.clone());
+    }
+}
+
+/// Rebuilds the CLI shadow worktree from the real workspace once every pending
+/// patch has been resolved. Without this, the next agent run would diff against
+/// the old baseline and propose the already-applied changes again.
+fn sync_shadow_baseline(state: &AppState) {
+    let files = match state.lock_patches() {
+        Ok(patches) => patches
+            .list()
+            .iter()
+            .filter(|patch| patch.applied_at.is_some())
+            .map(|patch| patch.file_path.clone())
+            .collect::<Vec<_>>(),
+        Err(_) => return,
+    };
+    if files.is_empty() {
+        return;
+    }
+    if let Err(error) = state.sync_shadow_after_apply(&files) {
+        let task_id = state
+            .lock_workspace()
+            .map(|workspace| workspace.task.id.clone())
+            .unwrap_or_else(|_| "0000".to_string());
+        push_timeline(
+            state,
+            TimelineEntry::new(
+                &task_id,
+                "status",
+                format!("Shadow baseline not synced: {error}"),
+            ),
+        );
     }
 }
 
@@ -216,6 +258,9 @@ pub fn apply_patch(
             "waiting_for_permission".to_string()
         };
     }
+    if remaining == 0 {
+        sync_shadow_baseline(&state);
+    }
 
     emit_patches(&app, &state);
     emit_status(&app, &state);
@@ -236,9 +281,22 @@ pub fn apply_all(app: AppHandle, state: State<'_, AppState>) -> Result<Vec<Apply
             .apply_all_approved(&root)
             .map_err(|error| error.to_string())?
     };
+    let remaining = state
+        .lock_patches()?
+        .list()
+        .iter()
+        .filter(|patch| patch.status == PatchStatus::Pending && patch.applied_at.is_none())
+        .count();
     {
         let mut workspace = state.lock_workspace()?;
-        workspace.task.status = "completed".to_string();
+        workspace.task.status = if remaining == 0 {
+            "completed".to_string()
+        } else {
+            "waiting_for_permission".to_string()
+        };
+    }
+    if remaining == 0 {
+        sync_shadow_baseline(&state);
     }
     emit_patches(&app, &state);
     emit_status(&app, &state);
@@ -303,21 +361,6 @@ pub fn delete_credential(
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub fn get_credential(
-    state: State<'_, AppState>,
-    provider_id: String,
-) -> Result<Option<String>, String> {
-    if !provider_exists(&provider_id) {
-        return Err(format!("unknown provider: {provider_id}"));
-    }
-    state
-        .inner
-        .credentials
-        .get(&provider_id)
-        .map_err(|error| error.to_string())
-}
-
-#[tauri::command(rename_all = "camelCase")]
 pub fn save_custom_provider(
     state: State<'_, AppState>,
     id: Option<String>,
@@ -332,10 +375,15 @@ pub fn save_custom_provider(
     if display_name.is_empty() || base_url.is_empty() || model_id.is_empty() {
         return Err("display name, base URL and model ID are required".to_string());
     }
-    if !matches!(provider_type.as_str(), "openai-compatible" | "anthropic" | "ollama") {
+    if !matches!(
+        provider_type.as_str(),
+        "openai-compatible" | "anthropic" | "ollama"
+    ) {
         return Err("unsupported custom provider type".to_string());
     }
-    let id = id.filter(|value| value.starts_with("custom-")).unwrap_or_else(|| format!("custom-{}", Uuid::new_v4().simple()));
+    let id = id
+        .filter(|value| value.starts_with("custom-"))
+        .unwrap_or_else(|| format!("custom-{}", Uuid::new_v4().simple()));
     let provider = serde_json::json!({
         "id": id,
         "displayName": display_name,
@@ -351,26 +399,57 @@ pub fn save_custom_provider(
         "freeTier": { "available": false, "notes": "User-configured provider", "requiresCard": false },
         "docsUrl": ""
     });
-    let mut custom = state.inner.custom_providers.lock().map_err(|error| error.to_string())?;
-    if let Some(existing) = custom.iter_mut().find(|existing| existing["id"].as_str() == Some(&id)) { *existing = provider; } else { custom.push(provider); }
+    let mut custom = state
+        .inner
+        .custom_providers
+        .lock()
+        .map_err(|error| error.to_string())?;
+    if let Some(existing) = custom
+        .iter_mut()
+        .find(|existing| existing["id"].as_str() == Some(&id))
+    {
+        *existing = provider;
+    } else {
+        custom.push(provider);
+    }
     drop(custom);
     state.persist_custom_providers()?;
     let mut chain = state.lock_chain()?.clone();
-    chain.entries.push(vektoris_core::chain::ChainEntry::new(id));
+    chain
+        .entries
+        .push(vektoris_core::chain::ChainEntry::new(id));
     state.save_chain(&chain)?;
     *state.lock_chain()? = chain;
     state.bootstrap()
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub fn delete_custom_provider(state: State<'_, AppState>, provider_id: String) -> Result<BootstrapPayload, String> {
-    if !provider_id.starts_with("custom-") { return Err("only custom providers can be deleted".to_string()); }
-    state.inner.custom_providers.lock().map_err(|error| error.to_string())?.retain(|provider| provider["id"].as_str() != Some(&provider_id));
-    state.inner.credentials.delete(&provider_id).map_err(|error| error.to_string())?;
+pub fn delete_custom_provider(
+    state: State<'_, AppState>,
+    provider_id: String,
+) -> Result<BootstrapPayload, String> {
+    if !provider_id.starts_with("custom-") {
+        return Err("only custom providers can be deleted".to_string());
+    }
+    state
+        .inner
+        .custom_providers
+        .lock()
+        .map_err(|error| error.to_string())?
+        .retain(|provider| provider["id"].as_str() != Some(&provider_id));
+    state
+        .inner
+        .credentials
+        .delete(&provider_id)
+        .map_err(|error| error.to_string())?;
     state.persist_custom_providers()?;
     let mut chain = state.lock_chain()?.clone();
-    chain.entries.retain(|entry| entry.provider_id != provider_id);
-    if chain.entries.is_empty() { chain = ChainConfig::default_chain(); }
+    chain
+        .entries
+        .retain(|entry| entry.provider_id != provider_id);
+    if chain.entries.is_empty() {
+        chain = ChainConfig::default_chain();
+    }
     state.save_chain(&chain)?;
     *state.lock_chain()? = chain;
     state.bootstrap()
@@ -456,10 +535,15 @@ pub fn stage_unified_diff(
     }
     let patches = {
         let mut store = state.lock_patches()?;
-        store
+        let ids = store
             .stage_unified_diff(&diff, &model, Some(&provider_id), Some(&task_id))
             .map_err(|error| error.to_string())?;
-        store.list().to_vec()
+        store
+            .list()
+            .iter()
+            .filter(|patch| ids.contains(&patch.id))
+            .cloned()
+            .collect::<Vec<_>>()
     };
     emit_patches(&app, &state);
     Ok(patches)
@@ -529,11 +613,24 @@ pub fn run_cli_task(
     .map_err(|error| error.to_string())?;
     let fallback_cli = {
         let chain = state.lock_chain()?;
-        let start = chain.ids().iter().position(|id| id == &provider_id).unwrap_or(0);
-        chain.entries.iter().skip(start + 1).filter(|entry| entry.enabled && provider_is_cli(&entry.provider_id)).map(|entry| {
-            let model = entry.model.clone().or_else(|| state.default_model_for(&entry.provider_id));
-            (entry.provider_id.clone(), model)
-        }).collect::<Vec<_>>()
+        let start = chain
+            .ids()
+            .iter()
+            .position(|id| id == &provider_id)
+            .unwrap_or(0);
+        chain
+            .entries
+            .iter()
+            .skip(start + 1)
+            .filter(|entry| entry.enabled && provider_is_cli(&entry.provider_id))
+            .map(|entry| {
+                let model = entry
+                    .model
+                    .clone()
+                    .or_else(|| state.default_model_for(&entry.provider_id));
+                (entry.provider_id.clone(), model)
+            })
+            .collect::<Vec<_>>()
     };
 
     let process_id = format!("process_{}", Uuid::new_v4());
@@ -587,7 +684,9 @@ pub fn run_cli_task(
                 Ok(result) => cli_should_handoff(&format!("{}\n{}", result.stdout, result.stderr)),
                 Err(error) => cli_should_handoff(&error.to_string()),
             };
-            if !retryable || fallback_index >= fallback_cli.len() { break output; }
+            if !retryable || fallback_index >= fallback_cli.len() {
+                break output;
+            }
             let (next_provider, next_model) = fallback_cli[fallback_index].clone();
             fallback_index += 1;
             let snapshot = serde_json::json!({
@@ -600,14 +699,31 @@ pub fn run_cli_task(
                 "stagedDiff": vektoris_core::worktree::capture_diff(&shadow_for_thread).unwrap_or_default(),
                 "stagedPatches": inner.patches.lock().map(|patches| patches.list().to_vec()).unwrap_or_default(),
             });
-            let handoff = TimelineEntry::new(&task_for_thread, "handoff", format!("Context handoff {} → {} (CLI quota/rate limit)", active_provider, next_provider))
-                .with_provider(next_provider.clone()).with_metadata(snapshot);
-            if let Ok(mut timeline) = inner.timeline.lock() { timeline.push(handoff.clone()); }
+            let handoff = TimelineEntry::new(
+                &task_for_thread,
+                "handoff",
+                format!(
+                    "Context handoff {} → {} (CLI quota/rate limit)",
+                    active_provider, next_provider
+                ),
+            )
+            .with_provider(next_provider.clone())
+            .with_metadata(snapshot);
+            if let Ok(mut timeline) = inner.timeline.lock() {
+                timeline.push(handoff.clone());
+            }
             let _ = app_handle.emit(EVENT_TIMELINE, handoff.clone());
-            inner.bridge.publish(serde_json::json!({ "type": "timeline_append", "entry": handoff }));
+            inner
+                .bridge
+                .publish(serde_json::json!({ "type": "timeline_append", "entry": handoff }));
             active_provider = next_provider;
             active_model = next_model;
-            match run_spec(&active_provider, &prompt_for_thread, active_model.as_deref(), Some(shadow_for_thread.clone())) {
+            match run_spec(
+                &active_provider,
+                &prompt_for_thread,
+                active_model.as_deref(),
+                Some(shadow_for_thread.clone()),
+            ) {
                 Ok(next_spec) => active_spec = next_spec,
                 Err(error) => break Err(error),
             }
@@ -623,6 +739,11 @@ pub fn run_cli_task(
         if let Ok(mut processes) = inner.processes.lock() {
             processes.remove(&process_for_thread);
         }
+        let exit_code = match &output {
+            Ok(result) => result.exit_code,
+            Err(_) => -1,
+        };
+        emit_process_exit(&app_handle, &process_for_thread, exit_code);
 
         match output {
             Ok(result) if result.exit_code == 0 => {
@@ -681,12 +802,24 @@ pub fn run_cli_task(
                 }
             }
             Ok(result) => {
-                let handed_off = cli_should_handoff(&format!("{}\n{}", result.stdout, result.stderr));
+                let handed_off =
+                    cli_should_handoff(&format!("{}\n{}", result.stdout, result.stderr));
                 if handed_off {
-                    emit_cli_handoff(&app_handle, &inner, &task_for_thread, &prompt_for_thread, &provider_for_thread, &shadow_for_thread);
+                    emit_cli_handoff(
+                        &app_handle,
+                        &inner,
+                        &task_for_thread,
+                        &prompt_for_thread,
+                        &provider_for_thread,
+                        &shadow_for_thread,
+                    );
                 }
                 if let Ok(mut workspace) = inner.workspace.lock() {
-                    workspace.task.status = if handed_off { "running".to_string() } else { "failed".to_string() };
+                    workspace.task.status = if handed_off {
+                        "running".to_string()
+                    } else {
+                        "failed".to_string()
+                    };
                 }
                 let entry = TimelineEntry::new(
                     &task_for_thread,
@@ -731,11 +864,27 @@ pub fn run_cli_task(
 
 fn cli_should_handoff(text: &str) -> bool {
     let value = text.to_ascii_lowercase();
-    ["rate limit", "quota exceeded", "usage limit", "429", "too many requests", "not logged in", "usage cap"]
-        .iter().any(|pattern| value.contains(pattern))
+    [
+        "rate limit",
+        "quota exceeded",
+        "usage limit",
+        "429",
+        "too many requests",
+        "not logged in",
+        "usage cap",
+    ]
+    .iter()
+    .any(|pattern| value.contains(pattern))
 }
 
-fn emit_cli_handoff(app: &AppHandle, inner: &std::sync::Arc<crate::state::Inner>, task_id: &str, prompt: &str, provider_id: &str, shadow: &Path) {
+fn emit_cli_handoff(
+    app: &AppHandle,
+    inner: &std::sync::Arc<crate::state::Inner>,
+    task_id: &str,
+    prompt: &str,
+    provider_id: &str,
+    shadow: &Path,
+) {
     let snapshot = serde_json::json!({
         "version": 1,
         "taskId": task_id,
@@ -746,12 +895,24 @@ fn emit_cli_handoff(app: &AppHandle, inner: &std::sync::Arc<crate::state::Inner>
         "stagedDiff": vektoris_core::worktree::capture_diff(shadow).unwrap_or_default(),
         "stagedPatches": inner.patches.lock().map(|patches| patches.list().to_vec()).unwrap_or_default(),
     });
-    let entry = TimelineEntry::new(task_id, "handoff", format!("Context handoff {provider_id} → next configured provider (CLI usage limit)"))
-        .with_provider(provider_id.to_string()).with_metadata(snapshot.clone());
-    if let Ok(mut timeline) = inner.timeline.lock() { timeline.push(entry.clone()); }
+    let entry = TimelineEntry::new(
+        task_id,
+        "handoff",
+        format!("Context handoff {provider_id} → next configured provider (CLI usage limit)"),
+    )
+    .with_provider(provider_id.to_string())
+    .with_metadata(snapshot.clone());
+    if let Ok(mut timeline) = inner.timeline.lock() {
+        timeline.push(entry.clone());
+    }
     let _ = app.emit(EVENT_TIMELINE, entry.clone());
-    inner.bridge.publish(serde_json::json!({ "type": "timeline_append", "entry": entry }));
-    let _ = app.emit(EVENT_CLI_HANDOFF, serde_json::json!({ "prompt": prompt, "providerId": provider_id, "snapshot": snapshot }));
+    inner
+        .bridge
+        .publish(serde_json::json!({ "type": "timeline_append", "entry": entry }));
+    let _ = app.emit(
+        EVENT_CLI_HANDOFF,
+        serde_json::json!({ "prompt": prompt, "providerId": provider_id, "snapshot": snapshot }),
+    );
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -796,6 +957,11 @@ pub fn start_auth_flow(
         if let Ok(mut processes) = inner.processes.lock() {
             processes.remove(&process_for_thread);
         }
+        let exit_code = match &result {
+            Ok(output) => output.exit_code,
+            Err(_) => -1,
+        };
+        emit_process_exit(&app_handle, &process_for_thread, exit_code);
         let entry = match result {
             Ok(output) if output.exit_code == 0 => TimelineEntry::new(
                 &task_id,
@@ -917,4 +1083,68 @@ pub fn bridge_pairing(state: State<'_, AppState>) -> Result<serde_json::Value, S
         .map(|value| serde_json::to_value(value).map_err(|error| error.to_string()))
         .transpose()?
         .ok_or_else(|| "LAN bridge is not ready".to_string())
+}
+
+fn is_http_url(value: &str) -> bool {
+    let trimmed = value.trim();
+    (trimmed.starts_with("https://") || trimmed.starts_with("http://"))
+        && trimmed.len() <= 2048
+        && !trimmed.chars().any(char::is_control)
+}
+
+/// Opens a documentation or API-key page in the user's default browser.
+/// Only plain http(s) links are accepted; the URL is passed as an argument,
+/// never through a shell, so it cannot become a command injection.
+#[tauri::command(rename_all = "camelCase")]
+pub fn open_external(url: String) -> Result<(), String> {
+    let url = url.trim().to_string();
+    if !is_http_url(&url) {
+        return Err("only http(s) links can be opened".to_string());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::process::Command;
+        if Command::new("xdg-open").arg(&url).spawn().is_ok() {
+            return Ok(());
+        }
+        Command::new("gio")
+            .args(["open", &url])
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("cannot open link: {error}"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&url)
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("cannot open link: {error}"))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", &url])
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("cannot open link: {error}"))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        Err("opening links is not supported on this platform".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_http_url;
+
+    #[test]
+    fn accepts_only_plain_http_links() {
+        assert!(is_http_url("https://console.anthropic.com/settings/keys"));
+        assert!(is_http_url("http://localhost:11434"));
+        assert!(!is_http_url("file:///etc/passwd"));
+        assert!(!is_http_url("javascript:alert(1)"));
+        assert!(!is_http_url("https://example.com/\nrm -rf"));
+    }
 }

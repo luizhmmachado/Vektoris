@@ -150,6 +150,61 @@ export interface BootstrapPayload {
   patches: PatchRecord[];
   timeline: TimelineEntry[];
   recentWorkspaces: string[];
+  sessions: ChatSessionSummary[];
+  providerHealth: ProviderHealthRecord[];
+}
+
+export type ChatRole = 'system' | 'user' | 'assistant' | 'tool';
+
+export interface ChatSessionSummary {
+  id: string;
+  title: string;
+  workspaceRoot: string;
+  providerId?: string | null;
+  model?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  messageCount: number;
+}
+
+export interface ChatMessage {
+  id: string;
+  sessionId: string;
+  seq: number;
+  role: ChatRole;
+  content: string | null;
+  toolCalls?: unknown;
+  toolCallId?: string | null;
+  providerId?: string | null;
+  model?: string | null;
+  createdAt: string;
+}
+
+export interface ChatSessionDetail extends ChatSessionSummary {
+  messages: ChatMessage[];
+}
+
+export interface AttemptRecord {
+  id: number;
+  sessionId?: string | null;
+  providerId: string;
+  outcome: string;
+  failureKind?: string | null;
+  statusCode?: number | null;
+  retryAfter?: string | null;
+  errorMessage?: string | null;
+  startedAt?: string | null;
+  durationMs?: number | null;
+  createdAt: string;
+}
+
+export interface ProviderHealthRecord {
+  providerId: string;
+  state: string;
+  retryAfter?: string | null;
+  lastError?: string | null;
+  consecutiveFailures: number;
+  updatedAt: string;
 }
 
 export interface ApplyOutcome {
@@ -165,6 +220,11 @@ export interface AgentOutputEvent {
   stream: 'stdout' | 'stderr';
   text: string;
   data?: string;
+}
+
+export interface ProcessExitEvent {
+  processId: string;
+  exitCode: number;
 }
 
 export interface ToastEvent {
@@ -187,3 +247,19 @@ export interface BridgeStatus {
   pairing?: BridgePairing;
   qrDataUrl?: string;
 }
+
+export interface CloudFetchRequest {
+  requestId: string;
+  providerId: string;
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  body: string | null;
+  timeoutMs: number;
+}
+
+export type CloudFetchEvent =
+  | { type: 'headers'; status: number; headers: Record<string, string> }
+  | { type: 'chunk'; data: string }
+  | { type: 'end' }
+  | { type: 'error'; message: string };

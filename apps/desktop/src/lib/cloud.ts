@@ -1,13 +1,23 @@
 import {
   FallbackChain,
   Orchestrator,
+  ProviderHealthRegistry,
   createAdapterFromPreset,
+  createCliAdapter,
+  type CliProcessRunner,
+  type CliSpawnSpec,
   type CompletionTool,
+  type PersistedProviderHealth,
   type ProviderPreset as OrchestratorPreset,
 } from '@vektoris/core-orchestrator';
 import type { ChatMessage, PendingPatch } from '@vektoris/shared-protocol';
-import { api } from './api';
-import type { BootstrapPayload, ProviderPreset } from './types';
+import { api, isTauri } from './api';
+import type {
+  BootstrapPayload,
+  ChatMessage as StoredChatMessage,
+  ProviderHealthRecord,
+  ProviderPreset,
+} from './types';
 
 const tools: CompletionTool[] = [
   {
@@ -37,6 +47,152 @@ const tools: CompletionTool[] = [
   },
 ];
 
+const MAX_LISTED_FILES = 200;
+const MAX_TOOL_ITERATIONS = 6;
+
+/** Placeholders replaced by Rust with values from the OS keyring. */
+const KEY_SENTINEL = '__vektoris_keyring__';
+const ACCOUNT_SENTINEL = '__vektoris_account__';
+
+function abortError(): DOMException {
+  return new DOMException('The request was aborted', 'AbortError');
+}
+
+function randomRequestId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `cloud-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+/**
+ * A fetch-compatible transport backed by the Rust HTTP proxy. Adapters keep their
+ * existing code paths, but the request leaves the webview with sentinel headers;
+ * Rust injects the real credential and streams the response back over a channel.
+ */
+function createRustFetch(providerId: string): typeof fetch {
+  return async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const headers: Record<string, string> = {};
+    new Headers(init?.headers).forEach((value, name) => {
+      headers[name] = value;
+    });
+    const rawBody = init?.body;
+    const body =
+      rawBody === null || rawBody === undefined
+        ? null
+        : typeof rawBody === 'string'
+          ? rawBody
+          : String(rawBody);
+    const requestId = randomRequestId();
+    const signal = init?.signal ?? null;
+    if (signal?.aborted) throw abortError();
+
+    let controllerRef: ReadableStreamDefaultController<Uint8Array> | null = null;
+    let settled = false;
+    let resolveResponse: ((response: Response) => void) | null = null;
+    let rejectResponse: ((reason: unknown) => void) | null = null;
+    const pending: Uint8Array[] = [];
+
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controllerRef = controller;
+      },
+      cancel() {
+        void api.cancelCloudRequest(requestId).catch(() => undefined);
+      },
+    });
+
+    const fail = (reason: unknown) => {
+      if (!settled) {
+        settled = true;
+        rejectResponse?.(reason);
+      } else {
+        try {
+          controllerRef?.error(reason);
+        } catch {
+          // The consumer may already have cancelled the stream.
+        }
+      }
+    };
+
+    const responsePromise = new Promise<Response>((resolve, reject) => {
+      resolveResponse = resolve;
+      rejectResponse = reject;
+    });
+
+    const onAbort = () => {
+      void api.cancelCloudRequest(requestId).catch(() => undefined);
+      fail(abortError());
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    void api
+      .cloudFetch(
+        {
+          requestId,
+          providerId,
+          url,
+          method: init?.method ?? 'GET',
+          headers,
+          body,
+          timeoutMs: 180_000,
+        },
+        (event) => {
+          if (event.type === 'headers') {
+            if (settled) return;
+            settled = true;
+            const responseHeaders = new Headers();
+            for (const [name, value] of Object.entries(event.headers)) {
+              try {
+                responseHeaders.set(name, value);
+              } catch {
+                // Ignore header values rejected by the platform Headers class.
+              }
+            }
+            resolveResponse!(
+              new Response(stream, {
+                status: event.status,
+                headers: responseHeaders,
+              }),
+            );
+            for (const chunk of pending.splice(0)) {
+              controllerRef?.enqueue(chunk);
+            }
+            return;
+          }
+          if (event.type === 'chunk') {
+            const binary = atob(event.data);
+            const bytes = new Uint8Array(binary.length);
+            for (let index = 0; index < binary.length; index += 1) {
+              bytes[index] = binary.charCodeAt(index);
+            }
+            if (!settled) pending.push(bytes);
+            else controllerRef?.enqueue(bytes);
+            return;
+          }
+          if (event.type === 'end') {
+            signal?.removeEventListener('abort', onAbort);
+            try {
+              controllerRef?.close();
+            } catch {
+              // Already closed.
+            }
+            return;
+          }
+          signal?.removeEventListener('abort', onAbort);
+          fail(new Error(event.message));
+        },
+      )
+      .catch((cause: unknown) => {
+        signal?.removeEventListener('abort', onAbort);
+        fail(cause instanceof Error ? cause : new Error(String(cause)));
+      });
+
+    return responsePromise;
+  };
+}
+
 function asJson(value: string): Record<string, unknown> {
   const parsed: unknown = JSON.parse(value);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -49,109 +205,338 @@ function preset(provider: ProviderPreset): OrchestratorPreset {
   return provider as unknown as OrchestratorPreset;
 }
 
-export async function runCloudTask(payload: BootstrapPayload, prompt: string): Promise<void> {
+function persistedHealth(records: ProviderHealthRecord[]): PersistedProviderHealth[] {
+  return records.map((record) => ({
+    providerId: record.providerId,
+    state: record.state as PersistedProviderHealth['state'],
+    retryAfter: record.retryAfter ?? null,
+    lastError: record.lastError ?? null,
+    consecutiveFailures: record.consecutiveFailures,
+    updatedAt: record.updatedAt,
+  }));
+}
+
+function protocolMessage(message: StoredChatMessage): ChatMessage | null {
+  if (message.role === 'system') return null;
+  if (message.role === 'tool') {
+    if (!message.toolCallId) return null;
+    return { role: 'tool', toolCallId: message.toolCallId, content: message.content ?? '' };
+  }
+  if (message.role === 'assistant') {
+    const toolCalls = Array.isArray(message.toolCalls)
+      ? (message.toolCalls as ChatMessage['toolCalls'])
+      : undefined;
+    return {
+      role: 'assistant',
+      content: message.content ?? null,
+      ...(toolCalls === undefined ? {} : { toolCalls }),
+    };
+  }
+  return { role: 'user', content: message.content ?? '' };
+}
+
+function persistableHealth(registry: ProviderHealthRegistry): ProviderHealthRecord[] {
+  return registry
+    .snapshot()
+    .filter((status) => status.state !== 'unconfigured' && status.state !== 'disabled')
+    .map((status) => ({
+      providerId: status.providerId,
+      state: status.state,
+      retryAfter: status.retryAfter ?? null,
+      lastError: status.lastError ?? null,
+      consecutiveFailures: status.consecutiveFailures,
+      updatedAt: status.updatedAt,
+    }));
+}
+
+function saveHealth(registry: ProviderHealthRegistry): void {
+  const records = persistableHealth(registry);
+  if (records.length === 0) return;
+  void api.saveProviderHealth(records).catch(() => undefined);
+}
+
+/**
+ * Executes the non-interactive CLI agents in Rust. The TS adapter owns the
+ * prompt rendering (including the handoff snapshot), while Rust owns the
+ * binary, the shadow worktree and patch staging.
+ */
+class TauriCliRunner implements CliProcessRunner {
+  constructor(private readonly providerId: string) {}
+
+  async run(spec: CliSpawnSpec, options?: { signal?: AbortSignal }) {
+    const runId = randomRequestId();
+    const signal = options?.signal;
+    if (signal?.aborted) throw abortError();
+    const onAbort = () => {
+      void api.cancelCliAgent(runId).catch(() => undefined);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      const result = await api.runCliAgent(this.providerId, spec.args, runId);
+      return {
+        exitCode: result.exitCode,
+        stdout: result.stdout,
+        stderr: result.stderr,
+      };
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+    }
+  }
+}
+
+export interface AgentRunOptions {
+  sessionId: string;
+  /** Full persisted history, including the new user message. */
+  history: StoredChatMessage[];
+  prompt: string;
+  preferredProviderId?: string | null;
+  onDelta?: (text: string, providerId: string) => void;
+  /** Called when the orchestrator moves to another provider, so partial output can be dropped. */
+  onReset?: (providerId: string) => void;
+  /** Aborts the in-flight provider request and the fallback chain. */
+  signal?: AbortSignal;
+}
+
+export interface AgentRunResult {
+  providerId: string;
+  model: string;
+  content: string;
+}
+
+export async function runAgentTask(
+  payload: BootstrapPayload,
+  options: AgentRunOptions,
+): Promise<AgentRunResult> {
+  options.signal?.throwIfAborted();
+  const rustHttp = isTauri();
   const configured = new Map<string, string>();
-  for (const credential of payload.credentials.filter((item) => item.configured)) {
-    const secret = await api.getCredential(credential.providerId);
-    if (secret) configured.set(credential.providerId, secret);
+  if (!rustHttp) {
+    for (const credential of payload.credentials.filter((item) => item.configured)) {
+      try {
+        const secret = await api.getCredential(credential.providerId);
+        if (secret) configured.set(credential.providerId, secret);
+      } catch {
+        // A locked or unavailable keyring must not block the remaining providers.
+      }
+    }
   }
 
-  const cloudProviders = payload.providers.filter((provider) => provider.transport !== 'cli');
-  const byId = new Map(cloudProviders.map((provider) => [provider.id, provider]));
-  const entries = payload.chain.entries.filter((entry) => entry.enabled && byId.has(entry.providerId));
-  if (entries.length === 0) {
-    throw new Error('No configured cloud provider is enabled in the fallback chain.');
+  const byId = new Map(payload.providers.map((provider) => [provider.id, provider]));
+  const entries = payload.chain.entries.filter(
+    (entry) => entry.enabled && byId.has(entry.providerId),
+  );
+  if (options.preferredProviderId) {
+    const index = entries.findIndex(
+      (entry) => entry.providerId === options.preferredProviderId,
+    );
+    if (index > 0) {
+      const [preferred] = entries.splice(index, 1);
+      if (preferred) entries.unshift(preferred);
+    }
   }
 
   const adapters = entries.flatMap((entry) => {
     const provider = byId.get(entry.providerId);
     if (!provider) return [];
-    const apiKey = configured.get(provider.id);
+    if (provider.transport === 'cli') {
+      try {
+        return [
+          createCliAdapter(provider.id, {
+            runner: new TauriCliRunner(provider.id),
+            ...(entry.model ? { model: entry.model } : {}),
+          }),
+        ];
+      } catch {
+        return [];
+      }
+    }
+    const stored = configured.get(provider.id);
+    let apiKey = rustHttp && provider.requiresApiKey ? KEY_SENTINEL : stored;
+    let accountId: string | undefined = rustHttp && provider.requiresAccountId ? ACCOUNT_SENTINEL : undefined;
+    if (!rustHttp && provider.requiresAccountId && stored) {
+      // The credential screen stores Account ID and token as "account:token".
+      const separator = stored.indexOf(':');
+      if (separator > 0) {
+        accountId = stored.slice(0, separator);
+        apiKey = stored.slice(separator + 1);
+      }
+    }
     if (provider.requiresApiKey && !apiKey) return [];
-    return [createAdapterFromPreset(preset(provider), {
-      apiKey,
-      ...(entry.model ? {} : {}),
-    })];
+    try {
+      return [
+        createAdapterFromPreset(preset(provider), {
+          ...(apiKey ? { apiKey } : {}),
+          ...(accountId ? { accountId } : {}),
+          ...(rustHttp ? { fetchImpl: createRustFetch(provider.id) } : {}),
+        }),
+      ];
+    } catch {
+      return [];
+    }
   });
   if (adapters.length === 0) {
-    throw new Error('No enabled cloud provider has a credential in the OS keyring.');
+    throw new Error(
+      'No provider is ready. Add an API key, log in to a CLI agent, or enable a local model in Settings.',
+    );
   }
 
-  const files = await api.listWorkspaceFiles();
+  const files = payload.workspace.root
+    ? await api.listWorkspaceFiles().catch(() => [] as string[])
+    : [];
+  const listedFiles = files.slice(0, MAX_LISTED_FILES);
   const chain = new FallbackChain(adapters.map((adapter) => adapter.id));
   const modelByProvider = Object.fromEntries(
     entries.filter((entry) => entry.model).map((entry) => [entry.providerId, entry.model as string]),
   );
+  const history = options.history.flatMap((message) => {
+    const converted = protocolMessage(message);
+    return converted === null ? [] : [converted];
+  });
   const messages: ChatMessage[] = [
     {
       role: 'system',
       content: [
-        'You are the Vektoris coding agent.',
-        'Inspect the real workspace with tools. Never claim an edit was applied.',
-        'For changes, read the relevant files first and call propose_file_edit with a complete unified diff.',
-        `Workspace files:\n${files.join('\n')}`,
+        'You are the Vektoris coding agent, running inside a desktop review workspace.',
+        'Be concise and concrete. The conversation history is persisted and shared across providers.',
+        'If you have workspace tools, inspect real files before proposing changes and call propose_file_edit with a complete unified diff. Never claim an edit was applied.',
+        'If you are a CLI coding agent running in the disposable shadow worktree, use your own tools to edit files directly; Vektoris captures your diff for review.',
+        `Workspace: ${payload.workspace.name} (${payload.workspace.root || 'no workspace selected'})`,
+        listedFiles.length === 0
+          ? 'Workspace files: unavailable until a workspace is opened.'
+          : `Workspace files (${listedFiles.length}${files.length > listedFiles.length ? ` of ${files.length}` : ''}):\n${listedFiles.join('\n')}`,
       ].join('\n\n'),
     },
-    { role: 'user', content: prompt },
+    ...history,
   ];
-  let stagedPatches: PendingPatch[] = [];
+
+  let stagedPatches: PendingPatch[] = payload.patches.filter((patch) => patch.status === 'pending');
+  let streamingProviderId = adapters[0]?.id ?? 'unknown';
+  const health = new ProviderHealthRegistry();
+  health.hydrate(persistedHealth(payload.providerHealth));
+
+  await api.setActiveChat(options.sessionId, options.prompt, adapters[0]?.id ?? null, null).catch(() => undefined);
 
   const orchestrator = new Orchestrator({
     adapters,
     chain,
+    health,
     defaultModelByProvider: Object.fromEntries(
-      cloudProviders.map((provider) => [provider.id, provider.defaultModel]),
+      payload.providers.map((provider) => [provider.id, provider.defaultModel]),
     ),
+    acceptCompletion: (completion, providerId) =>
+      byId.get(providerId)?.transport === 'cli' ||
+      completion.content.trim().length > 0 ||
+      completion.toolCalls.length > 0,
     onHandoff: (event) => {
-      void api.recordTimeline(
-        'handoff',
-        `Context handoff ${event.fromProviderId ?? 'unknown'} → ${event.toProviderId ?? 'none'} (${event.reason})`,
-        event.toProviderId ?? undefined,
-        event,
-      );
+      if (event.toProviderId) {
+        streamingProviderId = event.toProviderId;
+        options.onReset?.(event.toProviderId);
+      }
+      void api
+        .recordTimeline(
+          'handoff',
+          `Context handoff ${event.fromProviderId ?? 'unknown'} → ${event.toProviderId ?? 'none'} (${event.reason})`,
+          event.toProviderId ?? undefined,
+          event,
+        )
+        .catch(() => undefined);
+      saveHealth(health);
+    },
+    onAttempt: (attempt) => {
+      void api
+        .recordAttempt({
+          sessionId: options.sessionId,
+          providerId: attempt.providerId,
+          outcome: attempt.outcome,
+          failureKind: attempt.failureKind ?? null,
+          retryAfter: attempt.retryAfter ?? null,
+          errorMessage: attempt.errorMessage ?? null,
+          startedAt: attempt.startedAt,
+          durationMs: attempt.durationMs,
+        })
+        .catch(() => undefined);
+      const records = persistableHealth(health);
+      if (records.length > 0) {
+        void api.saveProviderHealth(records).catch(() => undefined);
+      }
     },
   });
 
-  let iterations = 0;
-  while (iterations < 8) {
-    iterations += 1;
-    const result = await orchestrator.run({
-      taskId: payload.workspace.task.id,
-      goal: prompt,
-      messages,
-      repository: {
-        workspaceName: payload.workspace.name,
-        rootPath: payload.workspace.root,
-        branch: payload.workspace.branch,
-        fileTree: files,
-        totalFiles: files.length,
+  for (let iteration = 0; iteration < MAX_TOOL_ITERATIONS; iteration += 1) {
+    const result = await orchestrator.run(
+      {
+        taskId: options.sessionId,
+        goal: options.prompt,
+        messages,
+        repository: {
+          workspaceName: payload.workspace.name,
+          rootPath: payload.workspace.root,
+          branch: payload.workspace.branch,
+          fileTree: files,
+          totalFiles: files.length,
+        },
+        stagedPatches,
+        modelByProvider,
+        request: { tools, maxTokens: 8_192 },
       },
-      stagedPatches,
-      modelByProvider,
-      request: { tools, maxTokens: 8_192 },
-    }, {
-      onDelta: (delta) => {
-        if (delta.content) {
-          void api.recordTimeline('assistant', delta.content, undefined, { streaming: true });
-        }
+      {
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
+        onDelta: (delta) => {
+          if (delta.content && options.onDelta) {
+            options.onDelta(delta.content, streamingProviderId);
+          }
+        },
       },
-    });
+    );
 
-    if (result.completion.toolCalls.length === 0) {
-      await api.recordTimeline('system', result.completion.content || 'Provider completed without text.', result.providerId, {
+    const provider = byId.get(result.providerId);
+    const isCli = provider?.transport === 'cli';
+    if (isCli || result.completion.toolCalls.length === 0) {
+      const content =
+        result.completion.content.trim() ||
+        (isCli
+          ? 'Alterações aplicadas no shadow worktree. Revise o diff na aba Revisão.'
+          : '(the provider returned no text)');
+      await api.appendChatMessage({
+        sessionId: options.sessionId,
+        role: 'assistant',
+        content,
+        providerId: result.providerId,
         model: result.completion.model,
       });
-      return;
+      await api
+        .setChatSessionProvider(options.sessionId, result.providerId, result.completion.model)
+        .catch(() => undefined);
+      await api
+        .setActiveChat(
+          options.sessionId,
+          options.prompt,
+          result.providerId,
+          result.completion.model,
+        )
+        .catch(() => undefined);
+      saveHealth(health);
+      return { providerId: result.providerId, model: result.completion.model, content };
     }
 
-    messages.push({
+    const toolCalls = result.completion.toolCalls.map((call) => ({
+      id: call.id,
+      type: 'function' as const,
+      function: { name: call.name, arguments: call.arguments },
+    }));
+    const assistantMessage: ChatMessage = {
       role: 'assistant',
       content: result.completion.content || null,
-      toolCalls: result.completion.toolCalls.map((call) => ({
-        id: call.id,
-        type: 'function' as const,
-        function: { name: call.name, arguments: call.arguments },
-      })),
+      toolCalls,
+    };
+    messages.push(assistantMessage);
+    await api.appendChatMessage({
+      sessionId: options.sessionId,
+      role: 'assistant',
+      content: result.completion.content || null,
+      toolCalls,
+      providerId: result.providerId,
+      model: result.completion.model,
     });
 
     for (const call of result.completion.toolCalls) {
@@ -165,17 +550,35 @@ export async function runCloudTask(payload: BootstrapPayload, prompt: string): P
           output = await api.readWorkspaceFile(path);
         } else if (call.name === 'propose_file_edit') {
           const diff = typeof args.diff === 'string' ? args.diff : '';
-          const staged = await api.stageUnifiedDiff(diff, result.providerId, result.completion.model, payload.workspace.task.id);
+          const staged = await api.stageUnifiedDiff(
+            diff,
+            result.providerId,
+            result.completion.model,
+            options.sessionId,
+          );
           stagedPatches = [...stagedPatches, ...staged];
-          output = JSON.stringify({ stagedPatchIds: staged.map((patch) => patch.id), status: 'pending_review' });
+          output = JSON.stringify({
+            stagedPatchIds: staged.map((patch) => patch.id),
+            status: 'pending_review',
+          });
         } else {
           output = `Unknown tool: ${call.name}`;
         }
       } catch (error) {
-        output = JSON.stringify({ error: error instanceof Error ? error.message : String(error) });
+        output = JSON.stringify({
+          error: error instanceof Error ? error.message : String(error),
+        });
       }
       messages.push({ role: 'tool', toolCallId: call.id, content: output });
+      await api.appendChatMessage({
+        sessionId: options.sessionId,
+        role: 'tool',
+        content: output,
+        toolCallId: call.id,
+        providerId: result.providerId,
+        model: result.completion.model,
+      });
     }
   }
-  throw new Error('Cloud agent exceeded the tool-call iteration limit.');
+  throw new Error('The agent exceeded the tool-call iteration limit.');
 }

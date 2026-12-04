@@ -1,4 +1,6 @@
 mod bridge;
+mod chat;
+mod cloud;
 mod commands;
 mod providers;
 mod state;
@@ -35,7 +37,8 @@ pub fn run() {
             commands::credential_status,
             commands::save_credential,
             commands::delete_credential,
-            commands::get_credential,
+            cloud::cloud_fetch,
+            cloud::cancel_cloud_request,
             commands::save_custom_provider,
             commands::delete_custom_provider,
             commands::list_workspace_files,
@@ -43,12 +46,29 @@ pub fn run() {
             commands::stage_unified_diff,
             commands::record_timeline,
             commands::run_cli_task,
+            chat::list_chat_sessions,
+            chat::create_chat_session,
+            chat::get_chat_session,
+            chat::rename_chat_session,
+            chat::delete_chat_session,
+            chat::append_chat_message,
+            chat::set_chat_session_provider,
+            chat::set_active_chat,
+            chat::clear_active_chat,
+            chat::record_attempt,
+            chat::list_attempts,
+            chat::list_provider_health,
+            chat::save_provider_health,
+            chat::run_cli_agent,
+            chat::cancel_cli_agent,
+            chat::reset_shadow_worktree,
             commands::start_auth_flow,
             commands::send_process_input,
             commands::resize_process,
             commands::cancel_process,
             commands::bridge_status,
             commands::bridge_pairing,
+            commands::open_external,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run the Vektoris desktop shell");

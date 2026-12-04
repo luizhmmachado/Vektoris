@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{atomic::AtomicBool, Arc, Mutex, PoisonError};
 
 use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
@@ -10,6 +10,7 @@ use vektoris_core::chain::ChainConfig;
 use vektoris_core::cli::PtyControl;
 use vektoris_core::credentials::{CredentialStatus, CredentialStore, ResilientCredentialStore};
 use vektoris_core::patch::{PatchRecord, PatchStore};
+use vektoris_core::session::{ProviderHealthRecord, SessionStore, SessionSummary};
 use vektoris_core::worktree::{capture_diff, discover_repo, ShadowWorktree};
 
 use crate::bridge::BridgeHub;
@@ -19,6 +20,7 @@ pub const EVENT_TIMELINE: &str = "vektoris://timeline";
 pub const EVENT_PATCHES: &str = "vektoris://patches";
 pub const EVENT_STATUS: &str = "vektoris://status";
 pub const EVENT_AGENT_OUTPUT: &str = "vektoris://agent-output";
+pub const EVENT_PROCESS_EXIT: &str = "vektoris://process-exit";
 pub const EVENT_TOAST: &str = "vektoris://toast";
 pub const EVENT_CLI_HANDOFF: &str = "vektoris://cli-handoff";
 
@@ -60,6 +62,7 @@ impl TimelineEntry {
         self
     }
 
+    #[allow(dead_code)]
     pub fn at(mut self, timestamp: chrono::DateTime<Utc>) -> Self {
         self.created_at = timestamp.to_rfc3339_opts(SecondsFormat::Millis, true);
         self
@@ -124,6 +127,8 @@ pub struct BootstrapPayload {
     pub patches: Vec<PatchRecord>,
     pub timeline: Vec<TimelineEntry>,
     pub recent_workspaces: Vec<String>,
+    pub sessions: Vec<SessionSummary>,
+    pub provider_health: Vec<ProviderHealthRecord>,
 }
 
 #[derive(Debug, Clone)]
@@ -171,9 +176,12 @@ pub struct Inner {
     pub patches: Mutex<PatchStore>,
     pub credentials: Arc<dyn CredentialStore>,
     pub processes: Mutex<HashMap<String, PtyControl>>,
+    pub cloud_requests: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    pub cli_runs: Mutex<HashMap<String, Arc<AtomicBool>>>,
     pub timeline: Mutex<Vec<TimelineEntry>>,
     pub recent_workspaces: Mutex<Vec<String>>,
     pub custom_providers: Mutex<Vec<serde_json::Value>>,
+    pub sessions: SessionStore,
     pub session_id: String,
     pub bridge: Arc<BridgeHub>,
 }
@@ -190,23 +198,36 @@ impl AppState {
             .join("vektoris");
         let _ = fs::create_dir_all(&data_dir);
 
+        let sessions = SessionStore::open(data_dir.join("vektoris.db"))
+            .or_else(|_| SessionStore::open_in_memory())
+            .expect("session store must open");
+
         let inner = Inner {
             chain: Mutex::new(load_chain(&data_dir)),
             workspace: Mutex::new(WorkspaceState::empty()),
             patches: Mutex::new(PatchStore::new()),
             credentials: Arc::new(ResilientCredentialStore::new()),
             processes: Mutex::new(HashMap::new()),
+            cloud_requests: Mutex::new(HashMap::new()),
+            cli_runs: Mutex::new(HashMap::new()),
             timeline: Mutex::new(Vec::new()),
             recent_workspaces: Mutex::new(load_recent_workspaces(&data_dir)),
             custom_providers: Mutex::new(load_custom_providers(&data_dir)),
+            sessions,
             session_id: format!("session-{}", &Uuid::new_v4().to_string()[..8]),
             data_dir,
             bridge: Arc::new(BridgeHub::new()),
         };
 
-        Self {
+        let state = Self {
             inner: Arc::new(inner),
+        };
+        if let Ok(cwd) = std::env::current_dir() {
+            if cwd.is_dir() && cwd.join(".git").exists() {
+                let _ = state.open_workspace(&cwd.to_string_lossy());
+            }
         }
+        state
     }
 
     pub fn open_workspace(&self, path: &str) -> Result<BootstrapPayload, String> {
@@ -300,6 +321,18 @@ impl AppState {
             .lock()
             .map_err(|error| error.to_string())?
             .clone();
+        let workspace_root = workspace.root.clone();
+        let sessions = if workspace_root.is_empty() {
+            self.inner.sessions.list_sessions(None)
+        } else {
+            self.inner.sessions.list_sessions(Some(&workspace_root))
+        }
+        .map_err(|error| error.to_string())?;
+        let provider_health = self
+            .inner
+            .sessions
+            .list_provider_health()
+            .map_err(|error| error.to_string())?;
         let providers = self.providers();
         let default_chain = catalog().default_chain.clone();
         let free_cloud_ids = catalog().free_cloud_ids.clone();
@@ -326,6 +359,8 @@ impl AppState {
             patches,
             timeline,
             recent_workspaces,
+            sessions,
+            provider_health,
         })
     }
 
@@ -366,14 +401,25 @@ impl AppState {
 
     pub fn providers(&self) -> Vec<serde_json::Value> {
         let mut providers = catalog().providers.clone();
-        if let Ok(custom) = self.inner.custom_providers.lock() { providers.extend(custom.clone()); }
+        if let Ok(custom) = self.inner.custom_providers.lock() {
+            providers.extend(custom.clone());
+        }
         providers
     }
 
     pub fn persist_custom_providers(&self) -> Result<(), String> {
-        let providers = self.inner.custom_providers.lock().map_err(|error| error.to_string())?;
-        let encoded = serde_json::to_string_pretty(&*providers).map_err(|error| error.to_string())?;
-        fs::write(self.inner.data_dir.join("custom-providers.json"), format!("{encoded}\n")).map_err(|error| error.to_string())
+        let providers = self
+            .inner
+            .custom_providers
+            .lock()
+            .map_err(|error| error.to_string())?;
+        let encoded =
+            serde_json::to_string_pretty(&*providers).map_err(|error| error.to_string())?;
+        fs::write(
+            self.inner.data_dir.join("custom-providers.json"),
+            format!("{encoded}\n"),
+        )
+        .map_err(|error| error.to_string())
     }
 
     pub fn default_model_for(&self, provider_id: &str) -> Option<String> {
@@ -383,6 +429,98 @@ impl AppState {
             .find(|provider| provider["id"].as_str() == Some(provider_id))
             .and_then(|provider| provider["defaultModel"].as_str())
             .map(ToOwned::to_owned)
+    }
+
+    pub fn sessions(&self) -> &SessionStore {
+        &self.inner.sessions
+    }
+
+    /// Mirrors the active conversation into the workspace task view so the
+    /// status bar, inspector and LAN bridge all describe the same turn.
+    pub fn set_active_session(
+        &self,
+        session_id: &str,
+        goal: &str,
+        provider_id: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<(), String> {
+        let provider_name = provider_id.and_then(|id| {
+            self.providers()
+                .iter()
+                .find(|provider| provider["id"].as_str() == Some(id))
+                .and_then(|provider| provider["displayName"].as_str())
+                .map(ToOwned::to_owned)
+        });
+        let goal = goal.lines().next().unwrap_or(goal).trim();
+        let goal: String = goal.chars().take(160).collect();
+        let mut workspace = self.lock_workspace()?;
+        workspace.task = TaskView {
+            id: session_id.to_string(),
+            goal: if goal.is_empty() {
+                "Awaiting a task".to_string()
+            } else {
+                goal
+            },
+            status: "running".to_string(),
+            provider_id: provider_id.map(ToOwned::to_owned),
+            provider_name,
+            model: model.map(ToOwned::to_owned),
+            context_used: 0,
+            context_limit: 128_000,
+            started_at: now(),
+        };
+        Ok(())
+    }
+
+    pub fn set_task_status(&self, status: &str) -> Result<(), String> {
+        self.lock_workspace()?.task.status = status.to_string();
+        Ok(())
+    }
+
+    /// Resets the shadow worktree before a turn that may run a CLI agent in it.
+    pub fn reset_shadow(&self) -> Result<(), String> {
+        let (root, shadow_path) = {
+            let workspace = self.lock_workspace()?;
+            let shadow = workspace
+                .shadow
+                .as_ref()
+                .ok_or_else(|| "no shadow worktree is attached".to_string())?;
+            (workspace.root.clone(), shadow.path.clone())
+        };
+        ShadowWorktree::attach(&root, &shadow_path)
+            .map_err(|error| error.to_string())?
+            .reset()
+            .map_err(|error| error.to_string())
+    }
+
+    /// Rewrites the shadow worktree from the real workspace after approved
+    /// patches were applied, so the next CLI run diffs against what the user
+    /// already accepted.
+    pub fn sync_shadow_after_apply(&self, files: &[String]) -> Result<(), String> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        let (root, shadow_path) = {
+            let workspace = self.lock_workspace()?;
+            let shadow = workspace
+                .shadow
+                .as_ref()
+                .ok_or_else(|| "no shadow worktree is attached".to_string())?;
+            (workspace.root.clone(), shadow.path.clone())
+        };
+        let shadow =
+            ShadowWorktree::attach(&root, &shadow_path).map_err(|error| error.to_string())?;
+        let base_ref = shadow
+            .sync_applied_files(files)
+            .map_err(|error| error.to_string())?;
+        if let Ok(mut workspace) = self.lock_workspace() {
+            if let Some(current) = workspace.shadow.as_mut() {
+                if !base_ref.is_empty() {
+                    current.base_ref = base_ref;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn capture_shadow_diff(&self) -> Result<String, String> {
@@ -423,5 +561,7 @@ fn load_recent_workspaces(data_dir: &Path) -> Vec<String> {
 
 fn load_custom_providers(data_dir: &Path) -> Vec<serde_json::Value> {
     fs::read_to_string(data_dir.join("custom-providers.json"))
-        .ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
 }

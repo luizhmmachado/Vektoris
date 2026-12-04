@@ -2,7 +2,9 @@
 //! `packages/shared-protocol/src/bridge.ts` and stays JSON based so a future
 //! cloud relay can reuse the same commands and events.
 
+use std::fs;
 use std::net::{IpAddr, UdpSocket};
+use std::path::Path;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc, Mutex, RwLock,
@@ -31,6 +33,34 @@ use tauri::{AppHandle, Emitter};
 
 const DEFAULT_PORT: u16 = 47_921;
 const PROTOCOL_VERSION: u8 = 1;
+const BRIDGE_TOKEN_FILE: &str = "bridge-token";
+
+/// The pairing token survives desktop restarts so a phone that was paired once
+/// can reconnect without scanning a new QR code. The file is kept private to the
+/// current user and the payload exposes a bounded expiry for the UI.
+fn load_or_create_token(data_dir: &Path) -> String {
+    let path = data_dir.join(BRIDGE_TOKEN_FILE);
+    if let Ok(existing) = fs::read_to_string(&path) {
+        let token = existing.trim().to_string();
+        if token.len() >= 16
+            && token.len() <= 128
+            && token
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || character == '-')
+        {
+            return token;
+        }
+    }
+    let token = Uuid::new_v4().to_string();
+    if fs::write(&path, &token).is_ok() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+        }
+    }
+    token
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -98,13 +128,13 @@ impl BridgeHub {
             .local_addr()
             .map_err(|error| format!("could not read bridge address: {error}"))?;
         let ip = local_ip().unwrap_or_else(|| "127.0.0.1".to_string());
-        let token = Uuid::new_v4().to_string();
+        let token = load_or_create_token(&state.inner.data_dir);
         let workspace_name = state
             .lock_workspace()
             .map(|workspace| workspace.name.clone())
             .unwrap_or_else(|_| "Vektoris workspace".to_string());
         let expires_at =
-            (Utc::now() + chrono::Duration::hours(12)).to_rfc3339_opts(SecondsFormat::Millis, true);
+            (Utc::now() + chrono::Duration::days(30)).to_rfc3339_opts(SecondsFormat::Millis, true);
         if let Ok(mut current) = self.session_token.write() {
             *current = token.clone();
         }
@@ -166,6 +196,32 @@ struct ServerContext {
     hub: BridgeHub,
     state: AppState,
     app: AppHandle,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reuses_the_persisted_bridge_token() {
+        let dir = std::env::temp_dir().join(format!("vektoris-bridge-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("temp dir");
+        let first = load_or_create_token(&dir);
+        let second = load_or_create_token(&dir);
+        assert_eq!(first, second);
+        assert!(first.len() >= 16);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(dir.join(BRIDGE_TOKEN_FILE))
+                .expect("token metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -339,6 +395,79 @@ async fn handle_command(context: &ServerContext, socket: &mut WebSocket, raw: &s
                 publish_state(&context.hub, &context.state);
             }
         }
+        "new_chat_session" => {
+            let workspace_root = context
+                .state
+                .lock_workspace()
+                .map(|workspace| workspace.root.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let detail = match context
+                .state
+                .sessions()
+                .create_session(&workspace_root, None)
+            {
+                Ok(detail) => detail,
+                Err(error) => {
+                    return send_error(socket, None, "chat_create_failed", &error.to_string()).await
+                }
+            };
+            let workspace_root = context
+                .state
+                .lock_workspace()
+                .map(|workspace| workspace.root.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let sessions = context
+                .state
+                .sessions()
+                .list_sessions(Some(&workspace_root))
+                .unwrap_or_default();
+            let _ = context.app.emit(
+                crate::chat::EVENT_CHAT_SESSIONS,
+                json!({ "sessions": sessions }),
+            );
+            let event = json!({
+                "type": "chat_history",
+                "sessions": sessions,
+                "session": detail,
+            });
+            let _ = socket.send(Message::Text(event.to_string().into())).await;
+        }
+        "request_chat" => {
+            let workspace_root = context
+                .state
+                .lock_workspace()
+                .map(|workspace| workspace.root.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let sessions = match context
+                .state
+                .sessions()
+                .list_sessions(Some(&workspace_root))
+            {
+                Ok(sessions) => sessions,
+                Err(error) => {
+                    return send_error(socket, None, "chat_unavailable", &error.to_string()).await
+                }
+            };
+            let requested = command.get("sessionId").and_then(Value::as_str);
+            let session_id = requested
+                .map(ToOwned::to_owned)
+                .or_else(|| sessions.first().map(|session| session.id.clone()));
+            let detail = match session_id {
+                Some(id) => match context.state.sessions().get_session(&id) {
+                    Ok(detail) => Some(detail),
+                    Err(error) => {
+                        return send_error(socket, None, "chat_not_found", &error.to_string()).await
+                    }
+                },
+                None => None,
+            };
+            let event = json!({
+                "type": "chat_history",
+                "sessions": sessions,
+                "session": detail,
+            });
+            let _ = socket.send(Message::Text(event.to_string().into())).await;
+        }
         "prompt" => {
             let prompt = command
                 .get("prompt")
@@ -361,9 +490,11 @@ async fn handle_command(context: &ServerContext, socket: &mut WebSocket, raw: &s
             if let Ok(mut timeline) = context.state.lock_timeline() {
                 timeline.push(entry.clone());
             }
-            let _ = context
-                .app
-                .emit("vektoris://bridge-prompt", json!({ "prompt": prompt }));
+            let session_id = command.get("sessionId").and_then(Value::as_str);
+            let _ = context.app.emit(
+                "vektoris://bridge-prompt",
+                json!({ "prompt": prompt, "sessionId": session_id, "autoDispatch": true }),
+            );
             context
                 .hub
                 .publish(json!({ "type": "timeline_append", "entry": entry }));
@@ -391,10 +522,18 @@ fn hello_event(state: &AppState) -> Value {
         .lock_patches()
         .map(|patches| patches.list().iter().map(patch_summary).collect::<Vec<_>>())
         .unwrap_or_default();
+    let workspace_root = state
+        .lock_workspace()
+        .map(|workspace| workspace.root.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let sessions = state
+        .sessions()
+        .list_sessions(Some(&workspace_root))
+        .unwrap_or_default();
     json!({
         "type": "server_hello", "protocolVersion": PROTOCOL_VERSION,
         "workspaceName": workspace.as_ref().map(|value| value.name.clone()).unwrap_or_else(|| "Vektoris".to_string()),
-        "serverTime": now(), "providers": [], "pendingPatches": patches
+        "serverTime": now(), "providers": [], "pendingPatches": patches, "sessions": sessions
     })
 }
 

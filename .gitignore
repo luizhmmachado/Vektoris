@@ -39,3 +39,6 @@ graphify-out/
 # Expo prebuild output
 apps/mobile/android/
 apps/mobile/ios/
+
+# Tauri generated schemas
+apps/desktop/src-tauri/gen/schemas/

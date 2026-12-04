@@ -45,6 +45,7 @@ pub fn run() {
             commands::run_cli_task,
             commands::start_auth_flow,
             commands::send_process_input,
+            commands::resize_process,
             commands::cancel_process,
             commands::bridge_status,
             commands::bridge_pairing,

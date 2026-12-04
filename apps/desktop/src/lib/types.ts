@@ -164,6 +164,7 @@ export interface AgentOutputEvent {
   processId: string;
   stream: 'stdout' | 'stderr';
   text: string;
+  data?: string;
 }
 
 export interface ToastEvent {

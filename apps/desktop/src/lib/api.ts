@@ -41,6 +41,7 @@ export const api = {
   runCliTask: (providerId: string, prompt: string) => isTauri() ? invoke<string>('run_cli_task', { providerId, prompt }) : desktopOnly(),
   startAuthFlow: (providerId: string) => isTauri() ? invoke<string>('start_auth_flow', { providerId }) : desktopOnly(),
   sendProcessInput: (processId: string, data: string) => isTauri() ? invoke('send_process_input', { processId, data }) : desktopOnly(),
+  resizeProcess: (processId: string, cols: number, rows: number) => isTauri() ? invoke('resize_process', { processId, cols, rows }) : desktopOnly(),
   cancelProcess: (processId: string) => isTauri() ? invoke('cancel_process', { processId }) : desktopOnly(),
   bridgeStatus: () => isTauri() ? invoke<BridgeStatus>('bridge_status') : desktopOnly(),
   saveCustomProvider: (input: { id?: string; displayName: string; providerType: string; baseUrl: string; modelId: string }) =>

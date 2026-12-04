@@ -17,8 +17,21 @@ use crate::state::{
     EVENT_CLI_HANDOFF, EVENT_STATUS, EVENT_TIMELINE, EVENT_TOAST,
 };
 
-fn parse_hunk_decision(value: &str) -> Result<HunkDecision, String> {
-    match value {
+fn emit_agent_output(app: &AppHandle, process_id: &str, chunk: &[u8]) {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+    let _ = app.emit(
+        EVENT_AGENT_OUTPUT,
+        serde_json::json!({
+            "processId": process_id,
+            "stream": "stdout",
+            "text": String::from_utf8_lossy(chunk),
+            "data": STANDARD.encode(chunk),
+        }),
+    );
+}
+
+fn parse_hunk_decision(value: &str) -> Result<HunkDecision, String> {    match value {
         "approved" | "approve" => Ok(HunkDecision::Approved),
         "denied" | "deny" => Ok(HunkDecision::Denied),
         "pending" | "reset" => Ok(HunkDecision::Pending),
@@ -568,15 +581,7 @@ pub fn run_cli_task(
         let mut fallback_index = 0usize;
         let output = loop {
             let output = run_pty(&active_spec, Some(control.clone()), |chunk, _| {
-            let text = String::from_utf8_lossy(chunk).to_string();
-            let _ = app_handle.emit(
-                EVENT_AGENT_OUTPUT,
-                serde_json::json!({
-                    "processId": process_for_thread,
-                    "stream": "stdout",
-                    "text": text
-                }),
-            );
+                emit_agent_output(&app_handle, &process_for_thread, chunk);
             });
             let retryable = match &output {
                 Ok(result) => cli_should_handoff(&format!("{}\n{}", result.stdout, result.stderr)),
@@ -786,15 +791,7 @@ pub fn start_auth_flow(
 
     thread::spawn(move || {
         let result = run_pty(&spec, Some(control), |chunk, _| {
-            let text = String::from_utf8_lossy(chunk).to_string();
-            let _ = app_handle.emit(
-                EVENT_AGENT_OUTPUT,
-                serde_json::json!({
-                    "processId": process_for_thread,
-                    "stream": "stdout",
-                    "text": text
-                }),
-            );
+            emit_agent_output(&app_handle, &process_for_thread, chunk);
         });
         if let Ok(mut processes) = inner.processes.lock() {
             processes.remove(&process_for_thread);
@@ -850,6 +847,26 @@ pub fn send_process_input(
         .cloned()
         .ok_or_else(|| "process is not running".to_string())?;
     control.write(&data).map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn resize_process(
+    state: State<'_, AppState>,
+    process_id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
+    let control = state
+        .inner
+        .processes
+        .lock()
+        .map_err(|error| error.to_string())?
+        .get(&process_id)
+        .cloned()
+        .ok_or_else(|| "process is not running".to_string())?;
+    control
+        .resize(cols, rows)
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command(rename_all = "camelCase")]

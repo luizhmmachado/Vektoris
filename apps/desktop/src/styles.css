@@ -1518,7 +1518,7 @@ kbd {
   z-index: 60;
   display: flex;
   flex-direction: column;
-  height: 290px;
+  height: min(52vh, 440px);
   border: 1px solid var(--border-strong);
   border-bottom: 0;
   border-radius: var(--radius) var(--radius) 0 0;
@@ -1556,6 +1556,17 @@ kbd {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.terminal-host {
+  flex: 1;
+  min-height: 0;
+  padding: 6px 8px;
+  overflow: hidden;
+}
+
+.terminal-host .xterm {
+  height: 100%;
 }
 
 .terminal-output {
@@ -1722,4 +1733,17 @@ kbd {
   border-radius: 8px;
   background: #fff;
   padding: 6px;
+}
+
+.terminal-hidden {
+  display: none;
+}
+
+.oauth-link {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--green-strong);
 }

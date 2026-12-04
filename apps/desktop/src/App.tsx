@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { AgentTelemetry } from './components/AgentTelemetry';
 import { CommandBar } from './components/CommandBar';
@@ -8,7 +8,7 @@ import { Masthead } from './components/Masthead';
 import { SettingsDrawer, type SettingsTab } from './components/SettingsDrawer';
 import { StagedChanges } from './components/StagedChanges';
 import { StatusBar } from './components/StatusBar';
-import { TerminalDrawer } from './components/TerminalDrawer';
+import { TerminalDrawer, type TerminalHandle } from './components/TerminalDrawer';
 import { UtilityBar } from './components/UtilityBar';
 import {
   api,
@@ -25,6 +25,17 @@ import { findPatch, nextPatchId, selectedHunkIds, summarizePatches } from './lib
 import { runCloudTask } from './lib/cloud';
 import type { BootstrapPayload, BridgeStatus, HunkDecision, ToastEvent } from './lib/types';
 
+const MAX_TEXT_OUTPUT = 40000;
+
+function decodeBase64(value: string): Uint8Array {
+  const binary = atob(value);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  return bytes;
+}
+
 export function App() {
   const [payload, setPayload] = useState<BootstrapPayload | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -33,6 +44,19 @@ export function App() {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('providers');
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [terminalOutput, setTerminalOutput] = useState('');
+  const terminalRef = useRef<TerminalHandle>(null);
+  const textBufferRef = useRef('');
+  const textFlushRef = useRef<number | null>(null);
+
+  const resetTerminal = useCallback(() => {
+    textBufferRef.current = '';
+    if (textFlushRef.current !== null) {
+      window.clearTimeout(textFlushRef.current);
+      textFlushRef.current = null;
+    }
+    setTerminalOutput('');
+    terminalRef.current?.clear();
+  }, []);
   const [processId, setProcessId] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -91,7 +115,15 @@ export function App() {
     }), () => undefined);
 
     register(onAgentOutput((event) => {
-      setTerminalOutput((current) => `${current}${event.text}`);
+      const chunk = event.data ? decodeBase64(event.data) : event.text;
+      terminalRef.current?.write(chunk);
+      textBufferRef.current = `${textBufferRef.current}${event.text}`.slice(-MAX_TEXT_OUTPUT);
+      if (textFlushRef.current === null) {
+        textFlushRef.current = window.setTimeout(() => {
+          textFlushRef.current = null;
+          setTerminalOutput(textBufferRef.current);
+        }, 400);
+      }
       setTerminalOpen(true);
     }), () => undefined);
 
@@ -232,7 +264,7 @@ export function App() {
     void runAction(async () => {
       const id = await api.startAuthFlow(providerId);
       setProcessId(id);
-      setTerminalOutput('');
+      resetTerminal();
       setTerminalOpen(true);
       setRunning(isTauri());
     });
@@ -271,7 +303,7 @@ export function App() {
       if (provider?.transport === 'cli') {
         const id = await api.runCliTask(providerId, prompt);
         setProcessId(id);
-        setTerminalOutput('');
+        resetTerminal();
         setTerminalOpen(true);
         setRunning(isTauri());
       } else if (payload) {
@@ -445,12 +477,13 @@ export function App() {
       />
 
       <TerminalDrawer
+        ref={terminalRef}
         open={terminalOpen}
-        output={terminalOutput}
+        textOutput={terminalOutput}
         processId={processId}
         running={running}
         onClose={() => setTerminalOpen(false)}
-        onSend={(data) => {
+        onInput={(data) => {
           if (!processId) {
             return;
           }
@@ -460,6 +493,12 @@ export function App() {
               message: cause instanceof Error ? cause.message : String(cause),
             });
           });
+        }}
+        onResize={(cols, rows) => {
+          if (!processId) {
+            return;
+          }
+          void api.resizeProcess(processId, cols, rows).catch(() => undefined);
         }}
         onCancel={handleCancel}
       />

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
-use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, PtySize};
+use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, CoreResult};
@@ -502,6 +502,8 @@ where
 pub struct PtyControl {
     killer: Arc<Mutex<Option<Box<dyn ChildKiller + Send + Sync>>>>,
     writer: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
+    master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
+    pending_size: Arc<Mutex<Option<(u16, u16)>>>,
 }
 
 impl PtyControl {
@@ -510,6 +512,36 @@ impl PtyControl {
             if let Some(killer) = killer.as_mut() {
                 let _ = killer.kill();
             }
+        }
+    }
+
+    pub fn resize(&self, cols: u16, rows: u16) -> CoreResult<()> {
+        let cols = cols.max(1);
+        let rows = rows.max(1);
+        if let Ok(mut pending) = self.pending_size.lock() {
+            *pending = Some((cols, rows));
+        }
+        let master = self
+            .master
+            .lock()
+            .map_err(|_| CoreError::Cli("pty master poisoned".to_string()))?;
+        let Some(master) = master.as_ref() else {
+            return Ok(());
+        };
+        master
+            .resize(PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|error| CoreError::Cli(error.to_string()))
+    }
+
+    fn apply_pending_size(&self) {
+        let pending = self.pending_size.lock().ok().and_then(|pending| *pending);
+        if let Some((cols, rows)) = pending {
+            let _ = self.resize(cols, rows);
         }
     }
 
@@ -566,21 +598,25 @@ where
         .map_err(|error| CoreError::Cli(error.to_string()))?;
     drop(pair.slave);
 
+    let master = pair.master;
+    let mut reader = master
+        .try_clone_reader()
+        .map_err(|error| CoreError::Cli(error.to_string()))?;
+
     if let Some(control) = &control {
         if let Ok(mut killer) = control.killer.lock() {
             *killer = Some(child.clone_killer());
         }
-        if let Ok(writer) = pair.master.take_writer() {
+        if let Ok(writer) = master.take_writer() {
             if let Ok(mut slot) = control.writer.lock() {
                 *slot = Some(writer);
             }
         }
+        if let Ok(mut slot) = control.master.lock() {
+            *slot = Some(master);
+        }
+        control.apply_pending_size();
     }
-
-    let mut reader = pair
-        .master
-        .try_clone_reader()
-        .map_err(|error| CoreError::Cli(error.to_string()))?;
 
     let mut buffer = [0u8; 4096];
     let mut output = Vec::new();

@@ -18,7 +18,7 @@ import {
 } from '@vektoris/shared-protocol';
 import { chatStyles } from './chatStyles';
 
-const colors = { bg: '#0d0e10', panel: '#17191d', line: '#2c3038', text: '#f2f3f5', muted: '#8b929e', green: '#8ee6ad', red: '#ff8b8b', amber: '#ffc979' };
+const colors = { bg: '#14171c', panel: '#191d24', elevated: '#222831', line: '#343c48', text: '#eceef2', muted: '#a9b0ba', green: '#70c981', accent: '#bacdf8', red: '#e97873', amber: '#d29922' };
 const CameraViewCompat = CameraView as unknown as ComponentType<any>;
 
 function parsePairing(value: string): PairingPayload {
@@ -150,7 +150,7 @@ export default function App() {
       if (event.type === 'agent_status') addFeed(`${event.status}: ${event.detail ?? ''}`);
       if (event.type === 'error') {
         setSending(false);
-        addFeed(`Error: ${event.error.message}`);
+        addFeed(`Erro: ${event.error.message}`);
         setConnectionError(event.error.message);
       }
     });
@@ -171,7 +171,7 @@ export default function App() {
     if (options.persist !== false) {
       await AsyncStorage.setItem(STORAGE_KEYS.pairing, JSON.stringify(nextPairing)).catch(() => undefined);
     }
-    addFeed(`Connected to ${nextPairing.workspaceName}`);
+    addFeed(`Conectado a ${nextPairing.workspaceName}`);
   };
 
   const handlePairing = () => {
@@ -179,7 +179,7 @@ export default function App() {
       void connect(parsePairing(pairingText.trim())).catch(() => undefined);
     } catch {
       setConnectionError('Payload de pareamento inválido.');
-      addFeed('Invalid pairing payload');
+      addFeed('Payload de pareamento inválido.');
     }
   };
 
@@ -215,7 +215,7 @@ export default function App() {
     if (!text || !canSend) return;
     const active = transport.current;
     if (!active) {
-      addFeed('Not connected to the desktop');
+      addFeed('Sem conexão com o desktop.');
       return;
     }
     setSending(true);
@@ -223,11 +223,11 @@ export default function App() {
       .sendCommand({ type: 'prompt', prompt: text, ...(chat ? { sessionId: chat.id } : {}) })
       .then(() => {
         setPrompt('');
-        addFeed(`You: ${text}`);
+        addFeed(`Você: ${text}`);
       })
       .catch((error: unknown) => {
         setSending(false);
-        addFeed(`Send failed: ${String(error)}`);
+        addFeed(`Falha ao enviar: ${String(error)}`);
       });
   };
 
@@ -292,16 +292,16 @@ export default function App() {
               void connect(parsePairing(data)).catch(() => undefined);
             } catch {
               setConnectionError('O QR não contém um payload de pareamento do Vektoris.');
-              addFeed('QR did not contain a Vektoris pairing payload');
+              addFeed('O QR não contém um payload do Vektoris.');
             }
           }}
           barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
         />
         <View style={styles.cameraHint}>
-          <Text style={styles.title}>Scan desktop QR</Text>
-          <Text style={styles.muted}>Point at the pairing code shown in Vektoris.</Text>
+          <Text style={styles.title}>Escanear QR do desktop</Text>
+          <Text style={styles.muted}>Aponte para o código exibido em Vektoris → Gerenciar IAs → Runtime.</Text>
           <Pressable style={styles.secondary} onPress={() => setScanning(false)}>
-            <Text style={styles.text}>Cancel</Text>
+            <Text style={styles.text}>Cancelar</Text>
           </Pressable>
         </View>
         <StatusBar style="light" />
@@ -313,9 +313,14 @@ export default function App() {
     <View style={styles.screen}>
       <StatusBar style="light" />
       <View style={styles.header}>
-        <View>
-          <Text style={styles.kicker}>VEKTORIS / COMPANION</Text>
-          <Text style={styles.title}>{pairing?.workspaceName ?? 'LAN pairing'}</Text>
+        <View style={styles.brandRow}>
+          <View style={styles.brandMark}>
+            <Text style={styles.brandMarkText}>V</Text>
+          </View>
+          <View>
+          <Text style={styles.kicker}>VEKTORIS / CELULAR</Text>
+          <Text style={styles.title}>{pairing?.workspaceName ?? 'Pareamento local'}</Text>
+          </View>
         </View>
         <View style={[styles.dot, connected ? styles.online : styles.offline]} />
       </View>
@@ -345,22 +350,22 @@ export default function App() {
       ) : null}
       {!connected && !pairing && !restoring ? (
         <View style={styles.card}>
-          <Text style={styles.section}>Connect to desktop</Text>
-          <Text style={styles.muted}>Scan the QR from Settings or paste its JSON payload.</Text>
+          <Text style={styles.section}>Conectar ao desktop</Text>
+          <Text style={styles.muted}>Escaneie o QR em Gerenciar IAs → Runtime ou cole o payload JSON.</Text>
           {connectionError ? <Text style={styles.offlineText}>{connectionError}</Text> : null}
           <Pressable style={styles.primary} onPress={() => void scan()}>
-            <Text style={styles.buttonText}>Scan QR code</Text>
+            <Text style={styles.buttonText}>Escanear QR code</Text>
           </Pressable>
           <TextInput
             value={pairingText}
             onChangeText={setPairingText}
-            placeholder="Paste pairing JSON"
+            placeholder="Cole o JSON de pareamento"
             placeholderTextColor={colors.muted}
             style={styles.input}
             multiline
           />
           <Pressable style={styles.secondary} onPress={handlePairing}>
-            <Text style={styles.text}>Connect payload</Text>
+            <Text style={styles.text}>Conectar com este payload</Text>
           </Pressable>
         </View>
       ) : null}
@@ -368,7 +373,7 @@ export default function App() {
         <>
           <View style={styles.card}>
             <View style={chatStyles.chatHeader}>
-              <Text style={styles.section}>Chat</Text>
+              <Text style={styles.section}>Conversa</Text>
               <Pressable
                 disabled={!connected}
                 onPress={() => {
@@ -445,15 +450,15 @@ export default function App() {
                 onPress={sendPrompt}
                 disabled={!canSend}
               >
-                <Text style={styles.buttonText}>{canSend ? 'Send' : '…'}</Text>
+                <Text style={styles.buttonText}>{canSend ? 'Enviar' : '…'}</Text>
               </Pressable>
             </View>
           </View>
-          <Text style={styles.sectionLabel}>PENDING PATCHES · {currentPatches.length}</Text>
+          <Text style={styles.sectionLabel}>ALTERAÇÕES PENDENTES · {currentPatches.length}</Text>
           <FlatList
             data={currentPatches}
             keyExtractor={(item) => item.id}
-            ListEmptyComponent={<Text style={styles.muted}>No pending mutations.</Text>}
+            ListEmptyComponent={<Text style={styles.muted}>Nenhuma alteração pendente.</Text>}
             renderItem={({ item }) => (
               <Pressable
                 style={styles.patch}
@@ -477,7 +482,7 @@ export default function App() {
                         .catch(() => undefined)
                     }
                   >
-                    <Text style={styles.deny}>Deny</Text>
+                    <Text style={styles.deny}>Recusar</Text>
                   </Pressable>
                   <Pressable
                     disabled={!connected}
@@ -487,7 +492,7 @@ export default function App() {
                         .catch(() => undefined)
                     }
                   >
-                    <Text style={styles.approve}>Approve</Text>
+                    <Text style={styles.approve}>Aprovar</Text>
                   </Pressable>
                 </View>
               </Pressable>
@@ -497,15 +502,15 @@ export default function App() {
             <View style={styles.card}>
               <View style={styles.patchHeader}>
                 <Text style={styles.section}>{selectedPatch.filePath}</Text>
-                <Pressable onPress={() => setSelectedPatch(null)}><Text style={styles.muted}>Close</Text></Pressable>
+                <Pressable onPress={() => setSelectedPatch(null)}><Text style={styles.muted}>Fechar</Text></Pressable>
               </View>
-              <Text style={styles.muted}>Generated by {selectedPatch.generatedByModel}</Text>
+              <Text style={styles.muted}>Gerado por {selectedPatch.generatedByModel}</Text>
               <ScrollView horizontal style={styles.diff}>
                 <Text style={styles.diffText}>{selectedPatch.unifiedDiff.split('\n').map((line, index) => <Text key={index} style={line.startsWith('+') ? styles.addition : line.startsWith('-') ? styles.deletion : undefined}>{highlightCodeLine(line).map((token, tokenIndex) => <Text key={tokenIndex} style={styles[`syntax${token.kind}` as keyof typeof styles] as object}>{token.text}</Text>)}{`\n`}</Text>)}</Text>
               </ScrollView>
             </View>
           ) : null}
-          <Text style={styles.sectionLabel}>LIVE FEED</Text>
+          <Text style={styles.sectionLabel}>ATIVIDADE</Text>
           <FlatList data={feed} keyExtractor={(_, index) => `${index}`} renderItem={({ item }) => <Text style={styles.feed}>{item}</Text>} />
         </>
       ) : null}
@@ -513,4 +518,7 @@ export default function App() {
   );
 }
 
-const styles = StyleSheet.create({ screen: { flex: 1, backgroundColor: colors.bg, padding: 20, paddingTop: 58 }, camera: { flex: 1, backgroundColor: colors.bg }, cameraHint: { position: 'absolute', bottom: 48, left: 20, right: 20, padding: 20, borderRadius: 16, backgroundColor: '#111318ee' }, header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 24 }, kicker: { color: colors.green, fontSize: 11, letterSpacing: 1.5 }, title: { color: colors.text, fontSize: 25, fontWeight: '700', marginTop: 6 }, section: { color: colors.text, fontSize: 17, fontWeight: '600', marginBottom: 8 }, sectionLabel: { color: colors.muted, fontSize: 11, letterSpacing: 1.2, marginTop: 22, marginBottom: 10 }, muted: { color: colors.muted, lineHeight: 20 }, offlineText: { color: colors.amber, lineHeight: 20, marginTop: 8 }, text: { color: colors.text }, card: { backgroundColor: colors.panel, borderColor: colors.line, borderWidth: 1, borderRadius: 14, padding: 16, marginBottom: 16 }, primary: { backgroundColor: colors.green, padding: 13, borderRadius: 9, alignItems: 'center', marginTop: 16 }, primarySmall: { backgroundColor: colors.green, paddingHorizontal: 13, borderRadius: 9, justifyContent: 'center' }, buttonText: { color: '#101512', fontWeight: '700' }, secondary: { borderColor: colors.line, borderWidth: 1, padding: 13, borderRadius: 9, alignItems: 'center', marginTop: 10 }, input: { backgroundColor: '#0f1114', color: colors.text, borderColor: colors.line, borderWidth: 1, borderRadius: 9, padding: 12, marginTop: 12, minHeight: 48 }, promptRow: { flexDirection: 'row', gap: 8 }, promptInput: { flex: 1, marginTop: 0 }, dot: { width: 10, height: 10, borderRadius: 10 }, online: { backgroundColor: colors.green }, offline: { backgroundColor: colors.red }, patch: { backgroundColor: colors.panel, borderBottomColor: colors.line, borderBottomWidth: 1, paddingVertical: 14, flexDirection: 'row', justifyContent: 'space-between', gap: 12 }, patchCopy: { flex: 1 }, patchHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }, diff: { maxHeight: 260, backgroundColor: '#0f1114', marginTop: 12, padding: 10 }, diffText: { color: colors.text, fontFamily: 'monospace', fontSize: 11 }, syntaxkeyword: { color: '#d2a8ff' }, syntaxstring: { color: '#a5d6ff' }, syntaxnumber: { color: '#79c0ff' }, syntaxcomment: { color: '#8b949e' }, syntaxpunctuation: { color: '#c9d1d9' }, syntaxplain: { color: colors.text }, addition: { color: '#2ea043' }, deletion: { color: '#d9534f' }, patchActions: { flexDirection: 'row', alignItems: 'center', gap: 14 }, approve: { color: colors.green, fontWeight: '700' }, deny: { color: colors.red, fontWeight: '700' }, feed: { color: colors.muted, paddingVertical: 5 } });
+const styles = StyleSheet.create({ screen: { flex: 1, backgroundColor: colors.bg, padding: 20, paddingTop: 54 },
+  brandRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  brandMark: { width: 38, height: 38, borderRadius: 8, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
+  brandMarkText: { color: '#18243a', fontSize: 21, fontWeight: '700' }, camera: { flex: 1, backgroundColor: colors.bg }, cameraHint: { position: 'absolute', bottom: 48, left: 20, right: 20, padding: 20, borderRadius: 16, backgroundColor: '#111318ee' }, header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }, kicker: { color: colors.muted, fontSize: 9, letterSpacing: 1.1 }, title: { color: colors.text, fontSize: 23, fontWeight: '600', marginTop: 3, letterSpacing: -0.4 }, section: { color: colors.text, fontSize: 16, fontWeight: '600', marginBottom: 8 }, sectionLabel: { color: colors.muted, fontSize: 9, letterSpacing: 1.1, marginTop: 22, marginBottom: 10 }, muted: { color: colors.muted, lineHeight: 20 }, offlineText: { color: colors.amber, lineHeight: 20, marginTop: 8 }, text: { color: colors.text }, card: { backgroundColor: colors.panel, borderColor: colors.line, borderWidth: 1, borderRadius: 10, padding: 16, marginBottom: 14 }, primary: { backgroundColor: colors.accent, padding: 13, borderRadius: 8, alignItems: 'center', marginTop: 16 }, primarySmall: { backgroundColor: colors.accent, paddingHorizontal: 14, borderRadius: 8, justifyContent: 'center' }, buttonText: { color: '#18243a', fontWeight: '600' }, secondary: { borderColor: colors.line, borderWidth: 1, padding: 13, borderRadius: 8, alignItems: 'center', marginTop: 10 }, input: { backgroundColor: '#111315', color: colors.text, borderColor: colors.line, borderWidth: 1, borderRadius: 8, padding: 12, marginTop: 12, minHeight: 48 }, promptRow: { flexDirection: 'row', gap: 8 }, promptInput: { flex: 1, marginTop: 0 }, dot: { width: 10, height: 10, borderRadius: 10 }, online: { backgroundColor: colors.green }, offline: { backgroundColor: colors.red }, patch: { backgroundColor: colors.panel, borderBottomColor: colors.line, borderBottomWidth: 1, paddingVertical: 14, flexDirection: 'row', justifyContent: 'space-between', gap: 12 }, patchCopy: { flex: 1 }, patchHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }, diff: { maxHeight: 260, backgroundColor: '#0f1114', marginTop: 12, padding: 10 }, diffText: { color: colors.text, fontFamily: 'monospace', fontSize: 11 }, syntaxkeyword: { color: '#bacdf8' }, syntaxstring: { color: '#c6e7ce' }, syntaxnumber: { color: '#ebc589' }, syntaxcomment: { color: '#7d8590' }, syntaxpunctuation: { color: '#a9b0ba' }, syntaxplain: { color: colors.text }, addition: { color: '#70c981' }, deletion: { color: '#e97873' }, patchActions: { flexDirection: 'row', alignItems: 'center', gap: 14 }, approve: { color: colors.green, fontWeight: '600' }, deny: { color: colors.red, fontWeight: '600' }, feed: { color: colors.muted, paddingVertical: 5 } });

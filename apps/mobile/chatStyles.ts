@@ -1,11 +1,12 @@
 import { StyleSheet } from 'react-native';
 
 const colors = {
-  panel: '#17191d',
-  line: '#2c3038',
-  text: '#f2f3f5',
-  muted: '#8b929e',
-  green: '#8ee6ad',
+  panel: '#191d24',
+  elevated: '#222831',
+  line: '#343c48',
+  text: '#eceef2',
+  muted: '#a9b0ba',
+  accent: '#bacdf8',
 };
 
 export const chatStyles = StyleSheet.create({
@@ -16,7 +17,7 @@ export const chatStyles = StyleSheet.create({
     marginBottom: 10,
   },
   newChat: {
-    color: colors.green,
+    color: colors.accent,
     fontSize: 12,
     fontWeight: '600',
     paddingVertical: 4,
@@ -36,11 +37,11 @@ export const chatStyles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.line,
     borderRadius: 999,
-    backgroundColor: '#0f1114',
+    backgroundColor: '#111315',
   },
   sessionChipActive: {
-    borderColor: colors.green,
-    backgroundColor: 'rgba(142,230,173,0.12)',
+    borderColor: colors.accent,
+    backgroundColor: 'rgba(186,205,248,0.10)',
   },
   sessionChipText: {
     color: colors.muted,
@@ -63,12 +64,12 @@ export const chatStyles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: 1,
     borderColor: colors.line,
-    backgroundColor: '#101215',
+    backgroundColor: colors.panel,
   },
   userBubble: {
     alignSelf: 'flex-end',
-    backgroundColor: 'rgba(142,230,173,0.08)',
-    borderColor: 'rgba(142,230,173,0.28)',
+    backgroundColor: colors.elevated,
+    borderColor: colors.line,
   },
   assistantBubble: {
     alignSelf: 'flex-start',
@@ -92,7 +93,7 @@ export const chatStyles = StyleSheet.create({
     borderWidth: 1,
     borderStyle: 'dashed',
     borderColor: colors.line,
-    backgroundColor: '#0b0c0e',
+    backgroundColor: '#111315',
   },
   toolLabel: {
     color: colors.muted,

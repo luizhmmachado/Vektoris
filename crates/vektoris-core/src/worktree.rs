@@ -51,6 +51,18 @@ pub(crate) fn git_ok(cwd: &Path, args: &[&str]) -> CoreResult<String> {
     Ok(output.stdout)
 }
 
+/// Clears git's administration entry for a worktree path whose directory is
+/// gone, so `worktree add` can reuse the same path.
+fn clear_worktree_registration(repo_root: &Path, path: &Path) {
+    let path_string = path.to_string_lossy().to_string();
+    let _ = git(repo_root, &["worktree", "unlock", &path_string]);
+    let _ = git(
+        repo_root,
+        &["worktree", "remove", "--force", "--force", &path_string],
+    );
+    let _ = git(repo_root, &["worktree", "prune"]);
+}
+
 pub fn discover_repo(path: &Path) -> CoreResult<RepoInfo> {
     let root = git_ok(path, &["rev-parse", "--show-toplevel"])?;
     let root = PathBuf::from(root.trim());
@@ -91,10 +103,24 @@ impl ShadowWorktree {
 
         let base_ref = base_ref.unwrap_or("HEAD").to_string();
         let path_string = path.to_string_lossy().to_string();
-        git_ok(
+        clear_worktree_registration(&repo.root, path);
+        let mut added = git(
             &repo.root,
             &["worktree", "add", "--detach", &path_string, &base_ref],
         )?;
+        if !added.success {
+            clear_worktree_registration(&repo.root, path);
+            added = git(
+                &repo.root,
+                &["worktree", "add", "--detach", &path_string, &base_ref],
+            )?;
+        }
+        if !added.success {
+            return Err(CoreError::Git {
+                command: format!("git worktree add {}", path.display()),
+                stderr: added.stderr.trim().to_string(),
+            });
+        }
 
         let _ = git(path, &["config", "user.name", "Vektoris"]);
         let _ = git(path, &["config", "user.email", "vektoris@localhost"]);
@@ -172,7 +198,7 @@ impl ShadowWorktree {
         let path_string = self.path.to_string_lossy().to_string();
         let result = git(
             &self.repo_root,
-            &["worktree", "remove", "--force", &path_string],
+            &["worktree", "remove", "--force", "--force", &path_string],
         )?;
         if !result.success && self.path.exists() {
             fs::remove_dir_all(&self.path)?;
@@ -271,5 +297,36 @@ mod tests {
         let second = ShadowWorktree::create(repo.path(), &shadow_path, None);
         assert!(second.is_err());
         shadow.remove().expect("remove");
+    }
+
+    #[test]
+    fn recreates_a_worktree_after_its_directory_is_deleted() {
+        let repo = init_repo();
+        let parent = tempfile::tempdir().expect("parent");
+        let shadow_path = parent.path().join("shadow");
+        ShadowWorktree::create(repo.path(), &shadow_path, None).expect("create");
+        fs::remove_dir_all(&shadow_path).expect("remove dir");
+
+        let recreated = ShadowWorktree::create(repo.path(), &shadow_path, None).expect("recreate");
+        assert!(shadow_path.join(".git").exists());
+        recreated.remove().expect("remove");
+    }
+
+    #[test]
+    fn recreates_a_worktree_after_its_registration_is_locked() {
+        let repo = init_repo();
+        let parent = tempfile::tempdir().expect("parent");
+        let shadow_path = parent.path().join("shadow");
+        ShadowWorktree::create(repo.path(), &shadow_path, None).expect("create");
+        git_ok(
+            repo.path(),
+            &["worktree", "lock", &shadow_path.to_string_lossy()],
+        )
+        .expect("lock");
+        fs::remove_dir_all(&shadow_path).expect("remove dir");
+
+        let recreated = ShadowWorktree::create(repo.path(), &shadow_path, None).expect("recreate");
+        assert!(shadow_path.join(".git").exists());
+        recreated.remove().expect("remove");
     }
 }

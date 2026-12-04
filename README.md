@@ -5,10 +5,11 @@ across every major free AI tier (cloud APIs, embedded CLIs and local models), su
 rate limits without losing context, and gates every file mutation behind an explicit
 Approve/Deny review.
 
-> **Status: Phase 3 complete.** Phase 1 (monorepo, shared protocol, failover engine),
+> **Status: Phase 4 complete.** Phase 1 (monorepo, shared protocol, failover engine),
 > Phase 2 (Tauri v2 shell, Rust patch staging, shadow worktree, PTY/OAuth runner, keyring
-> storage and review UI), and Phase 3 (LAN bridge, QR pairing and Expo Android companion)
-> are implemented.
+> storage and review UI), Phase 3 (LAN bridge, QR pairing and Expo Android companion), and
+> Phase 4 (persistent SQLite conversation store, unified cloud/CLI/local routing, streaming
+> chat UI and phone-side conversation history) are implemented.
 
 ## Phase 1 scope
 
@@ -39,6 +40,23 @@ Approve/Deny review.
 | Provider-chain configurator (reorder, toggle, model override)            | Done   |
 | Tauri v2 commands/events and React review UI matching the Figma frame    | Done   |
 | Demo workspace generated as a real git repo with four staged mutations   | Done   |
+
+## Phase 4 scope
+
+| Deliverable                                                                 | Status |
+| --------------------------------------------------------------------------- | ------ |
+| SQLite conversation store (`sessions`, `messages`, `attempts`, `provider_health`) | Done   |
+| Persistent accounts/credentials and per-provider cooldowns across restarts  | Done   |
+| One routing chain for cloud APIs, CLI agents and local models               | Done   |
+| Streaming chat with provider badges, tool transcript and session selector   | Done   |
+| Automatic context handoff with the persisted conversation as the source     | Done   |
+| Phone chat history, session switching and prompt dispatch over the LAN bridge | Done   |
+| Launching inside a git repository auto-opens it as the workspace            | Done   |
+| In-app tutorial with direct API-key links and custom-provider examples      | Done   |
+| Cancel in-flight cloud or CLI runs from the streaming header / command bar   | Done   |
+| Cloud HTTP proxied through Rust, with credentials injected from the keyring  | Done   |
+| Pairing survives restarts and the phone keeps an offline conversation cache  | Done   |
+| Shadow baseline advances after patches are applied, avoiding repeated diffs  | Done   |
 
 ## Repository layout
 
@@ -107,7 +125,7 @@ The desktop shell is a Tauri v2 app. It needs the platform webview toolchain
 (`libwebkit2gtk-4.1-dev`, `libgtk-3-dev` and `libayatana-appindicator3-dev` on Debian/Ubuntu).
 
 ```bash
-# browser preview, demo data, no native dependencies
+# Vite UI server (styling work only; Tauri commands are unavailable outside the shell)
 pnpm --filter @vektoris/desktop dev
 
 # native shell
@@ -117,10 +135,30 @@ pnpm app:dev
 pnpm app:build
 ```
 
-The frontend compiles and is fully interactive in a browser through demo mode. Demo mode
-parses the same unified diff that the Rust demo workspace produces and runs the same
-approve/deny/apply semantics in memory, so the review flow can be exercised without a
-native build.
+The native shell is the supported runtime. It auto-opens the current directory when that
+directory is a git repository; otherwise use **Open workspace**.
+
+### Using the app
+
+1. Open **Settings → Guia** (it opens automatically until a key is configured). It has a
+   three-step tutorial, a direct link to the key page of every built-in provider, free-tier
+   notes, and Claude/OpenAI examples that prefill the custom-provider form. Cloudflare asks
+   for the Account ID together with the API token.
+2. Save each key in **Settings → Credentials**, then enable and reorder the ready providers
+   in **Provider chain**. OpenCode/Codex use their own OAuth login from **Runtime** instead
+   of an API key.
+3. The center column opens on **Conversa**. Send a prompt; the orchestrator picks the first
+   healthy provider. If it is rate-limited, out of quota, times out or is unavailable, the
+   context is handed to the next provider automatically.
+4. Every user, assistant and tool message is stored in SQLite. The **Conversa** selector at
+   the top switches between persisted chats; **+ Nova** creates one, **Excluir** removes it.
+5. Switch to **Revisão** to inspect and approve/deny the unified diff produced by a cloud
+   tool call or by a CLI agent running in the shadow worktree.
+6. **Settings → Runtime** starts the LAN bridge and shows the pairing QR for the phone app.
+
+Persistent data lives under the platform data directory (`~/.local/share/vektoris/` on
+Linux): `vektoris.db` is the conversation/attempt/health store and `recent-workspaces.json`
+keeps the workspace history. Credentials live in the OS keyring, not in SQLite.
 
 Rust crates are validated without building Tauri:
 
@@ -172,6 +210,7 @@ Commands:
 | `save_credential`   | Writes a secret to the keyring (or the session fallback)           |
 | `run_cli_task`      | Resets the shadow tree and runs a CLI agent inside a PTY           |
 | `start_auth_flow`   | Runs the provider's OAuth/device login inside a PTY                |
+| `open_external`     | Opens an http(s) API-key/docs page in the default browser          |
 | `send_process_input`| Writes keystrokes to a running PTY (OAuth codes, confirmations)    |
 | `cancel_process`    | Kills a running agent or login process                             |
 
@@ -192,6 +231,8 @@ orchestrator always expose the same 11 free cloud routes and the same CLI defini
 The screen follows the Figma desktop frame:
 
 - **Utility bar** — workspace path, branch, live route, free-key count and context usage.
+- **Conversation** — persistent chat with session selector, streaming assistant bubble,
+  provider badges and a collapsible tool transcript.
 - **Staged changes** — every pending file mutation with additions/deletions and status.
 - **Agent telemetry** — handoffs, resumed sessions and staged mutations.
 - **Diff review** — split/unified views, per-hunk approve/deny, Deny, Request Edit and
@@ -202,7 +243,7 @@ The screen follows the Figma desktop frame:
 - **Configuration drawer** — reorder/toggle the failover chain, store API keys, start
   OAuth flows.
 
-## Phase 2 limitations
+## Current limitations
 
 - Native Tauri compilation requires webview system libraries. The Rust core and the
   frontend are validated independently; the native shell should be built on a workstation
@@ -210,26 +251,33 @@ The screen follows the Figma desktop frame:
 - Linux keyring access uses the Secret Service when available. Headless or containerized
   sessions fall back to a per-process memory store, which is reported as `hybrid` in the
   status bar. Production secrets should be stored on a desktop session with a real keyring.
-- The desktop shell executes CLI agents (OpenCode/Codex) directly. Cloud HTTP providers
-  remain in the Phase 1 orchestrator and are wired to the LAN bridge in Phase 3.
+- The phone companion is validated on Android; an iOS build still needs a signing setup.
+- The Tauri CSP is still permissive. The app loads only local assets, but the policy should
+  be tightened before any remote web content is embedded.
+- The LAN pairing token is persisted in `bridge-token` (mode `0600`) so a phone can
+  reconnect after a restart. Delete that file while the desktop is closed to rotate it.
 
 ## Phase 3 — LAN companion
 
 The desktop starts an Axum bridge on `0.0.0.0:47921` (or `VEKTORIS_BRIDGE_PORT`) with:
 
-- `GET /api/pair` — returns the rotating session token, workspace metadata, WebSocket URL
+- `GET /api/pair` — returns the persisted session token, workspace metadata, WebSocket URL
   and an SVG QR code payload;
 - `GET /ws?sessionToken=…` — authenticated WebSocket carrying `server_hello`, timeline,
   status and patch events;
-- prompt dispatch from Android to the desktop command bar;
+- prompt dispatch from Android directly into the active (or selected) persisted chat;
+- `request_chat` / `chat_history` / `chat_message` events so the phone renders the same
+  conversation history as the desktop;
 - patch approval/denial and `approve_all` commands with the same governance gate used by
   the desktop UI.
 
 `packages/shared-protocol` contains the transport-neutral `BridgeTransport` contract and
 the reusable `LanWebSocketTransport`. `apps/mobile` is an Expo SDK 52 Android companion
-with QR scanning, live feed, prompt dispatch and mobile Approve/Deny controls. The bridge
-does not expose credentials; pairing uses a session token and the payload expires after
-12 hours.
+with QR scanning, chat history, prompt dispatch and mobile Approve/Deny controls. The bridge
+does not expose credentials; pairing uses a persistent session token whose payload
+advertises a 30-day expiry. The phone stores the pairing payload plus chat/session/patch
+snapshots in AsyncStorage, reconnects automatically on launch, and keeps the conversation
+visible read-only while offline.
 
 ## Provider pool
 
@@ -335,19 +383,28 @@ The suite validates the required failure cascade:
   handoff into the next cloud provider.
 - `test/handoff.test.ts` — compaction, snapshot serialization and prompt injection.
 - `test/presets.test.ts` — all 11 presets, chain resolution and adapter factory.
-- `packages/shared-protocol/test/protocol.test.ts` — patch, handoff, bridge and pairing
-  schemas.
+- `apps/desktop/src/lib/cloud.test.ts` — end-to-end `runAgentTask`: 429 → next provider,
+  workspace tool execution/persistence, CLI completion handling and user cancellation.
+- `packages/shared-protocol/test/protocol.test.ts` — patch, handoff, bridge, chat and
+  pairing schemas.
+- `crates/vektoris-core/src/session.rs` — SQLite session-store tests for message
+  ordering, title generation, provider health and attempt records.
 
 ## Security notes
 
-- Phase 1 reads credentials from environment variables. Phase 2 stores desktop secrets in
-  the OS keyring and only sends `configured: true/false` to the frontend — never the secret.
+- Credentials live in the OS keyring. `bootstrap` only reports `configured: true/false`;
+  cloud requests leave the webview with `__vektoris_keyring__` / `__vektoris_account__`
+  sentinels, and Rust replaces them while proxying the request. The secret never enters
+  JavaScript, and provider CORS rules no longer apply.
+- The Rust proxy streams response chunks over a Tauri channel and supports cancellation;
+  mobile pairing uses a `0600` token file and stores only non-secret workspace metadata plus
+  the conversation cache in AsyncStorage.
 - CLI agents run inside a temporary `git worktree`. Every disk mutation becomes a
   `PendingPatch`; nothing reaches the real workspace until a hunk or file is approved.
 - Patch application refuses absolute paths and `..` traversal, validates the original
   context, and writes through an atomic rename so a failed apply leaves the file untouched.
-- The Tauri CSP is disabled for the local demo bundle; tighten it before shipping to
-  untrusted web content. The app loads only local assets.
+- The Tauri CSP is currently disabled; the app loads only local assets, and it must be
+  tightened before loading any remote web content.
 - The handoff snapshot is sanitized/size-bounded (history and diff truncation) and
   contains no credentials.
 
@@ -358,3 +415,8 @@ The suite validates the required failure cascade:
   PTY/OAuth runner, keyring + chain configurator UI, diff review screen.~~ Done.
 - ~~**Phase 3:** Axum LAN WebSocket server, QR pairing, Expo Android companion with live
   feed and mobile Approve/Deny.~~ Done.
+- ~~**Phase 4:** persistent SQLite conversations/health, unified cloud+CLI routing and chat
+  UIs on desktop and phone.~~ Done.
+- ~~**Phase 5:** Rust cloud HTTP proxy with keyring-injected secrets, cancellation of
+  in-flight cloud/CLI runs, persistent mobile pairing and offline cache.~~ Done.
+- **Phase 6 (next):** iOS build/signing, CSP hardening and a pairing-token rotation UI.

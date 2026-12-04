@@ -59,6 +59,33 @@ describe('ProviderHealthRegistry', () => {
     });
   });
 
+  it('restores persisted cooldowns and ignores derived unconfigured states', () => {
+    const clock = new ManualClock();
+    const registry = new ProviderHealthRegistry({ clock });
+    clock.advance(1_000_000);
+    registry.hydrate([
+      {
+        providerId: 'cerebras',
+        state: 'quota_exhausted',
+        retryAfter: new Date(clock.now() + 60_000).toISOString(),
+        lastError: 'daily limit',
+        consecutiveFailures: 3,
+        updatedAt: new Date(clock.now()).toISOString(),
+      },
+      {
+        providerId: 'mistral',
+        state: 'unconfigured',
+        updatedAt: new Date(clock.now()).toISOString(),
+      },
+    ]);
+    expect(registry.isAvailable('cerebras')).toBe(false);
+    expect(registry.retryAfter('cerebras')).toBe(clock.now() + 60_000);
+    expect(registry.get('cerebras').consecutiveFailures).toBe(3);
+    expect(registry.isAvailable('mistral')).toBe(true);
+    clock.advance(60_001);
+    expect(registry.isAvailable('cerebras')).toBe(true);
+  });
+
   it('uses the default quota cooldown when no retry-after is provided', () => {
     const clock = new ManualClock();
     const registry = new ProviderHealthRegistry({ clock });

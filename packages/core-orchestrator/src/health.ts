@@ -24,6 +24,16 @@ export interface HealthRegistryOptions {
   metadata?: ProviderMetadata[];
 }
 
+/** Shape returned by the desktop SQLite store for a persisted cooldown. */
+export interface PersistedProviderHealth {
+  providerId: string;
+  state: ProviderHealthState;
+  retryAfter?: string | null;
+  lastError?: string | null;
+  consecutiveFailures?: number;
+  updatedAt?: string | null;
+}
+
 export const DEFAULT_COOLDOWNS_MS: Record<ProviderFailureKind, number> = {
   rate_limited: 60_000,
   quota_exhausted: 6 * 60 * 60 * 1000,
@@ -85,6 +95,30 @@ export class ProviderHealthRegistry {
     if (health.state === 'unconfigured' || health.state === 'disabled') return false;
     if (health.retryAfter === undefined) return false;
     return at >= health.retryAfter;
+  }
+
+  /**
+   * Restores cooldowns saved by a previous process. Unconfigured/disabled
+   * states are skipped because they are derived from each run's adapter
+   * configuration, not from provider quota.
+   */
+  hydrate(entries: readonly PersistedProviderHealth[]): void {
+    for (const entry of entries) {
+      if (entry.state === 'unconfigured' || entry.state === 'disabled') continue;
+      const retryAfter =
+        entry.retryAfter === undefined || entry.retryAfter === null
+          ? undefined
+          : Date.parse(entry.retryAfter);
+      const updatedAt = entry.updatedAt ? Date.parse(entry.updatedAt) : this.clock.now();
+      this.states.set(entry.providerId, {
+        providerId: entry.providerId,
+        state: entry.state,
+        consecutiveFailures: entry.consecutiveFailures ?? 0,
+        updatedAt: Number.isFinite(updatedAt) ? updatedAt : this.clock.now(),
+        ...(retryAfter !== undefined && Number.isFinite(retryAfter) ? { retryAfter } : {}),
+        ...(entry.lastError ? { lastError: entry.lastError } : {}),
+      });
+    }
   }
 
   markHealthy(providerId: string): void {

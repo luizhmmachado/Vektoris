@@ -5,7 +5,12 @@ import type {
   PendingPatch,
 } from '@vektoris/shared-protocol';
 import { systemClock, type Clock } from './clock.js';
-import { ProviderFailure, providerFailureFromUnknown, type ProviderFailureKind } from './errors.js';
+import {
+  OrchestratorAbortedError,
+  ProviderFailure,
+  providerFailureFromUnknown,
+  type ProviderFailureKind,
+} from './errors.js';
 import { FallbackChain } from './fallback-chain.js';
 import { HandoffEngine, type RepositoryContext } from './handoff.js';
 import { ProviderHealthRegistry } from './health.js';
@@ -61,6 +66,8 @@ export interface OrchestratorOptions {
   defaultModelByProvider?: Record<string, string>;
   onHandoff?: (event: HandoffEvent) => void;
   onAttempt?: (attempt: AttemptRecord) => void;
+  /** Reject a completion so the chain continues, e.g. when a provider returns empty output. */
+  acceptCompletion?: (completion: CompletionResult, providerId: string) => boolean;
 }
 
 export class AllProvidersFailedError extends Error {
@@ -113,6 +120,7 @@ export class Orchestrator {
   private readonly defaultModelByProvider: Record<string, string>;
   private readonly onHandoff?: (event: HandoffEvent) => void;
   private readonly onAttempt?: (attempt: AttemptRecord) => void;
+  private readonly acceptCompletion?: (completion: CompletionResult, providerId: string) => boolean;
 
   constructor(options: OrchestratorOptions) {
     this.adapters = normalizeAdapters(options.adapters);
@@ -122,6 +130,7 @@ export class Orchestrator {
     this.defaultModelByProvider = options.defaultModelByProvider ?? {};
     this.onHandoff = options.onHandoff;
     this.onAttempt = options.onAttempt;
+    this.acceptCompletion = options.acceptCompletion;
 
     const metadata = [...this.adapters.values()].map((adapter) => ({
       id: adapter.id,
@@ -185,6 +194,9 @@ export class Orchestrator {
     let failureCount = 0;
 
     for (let index = 0; index < candidates.length; index += 1) {
+      if (options.signal?.aborted) {
+        throw new OrchestratorAbortedError(task.taskId, options.signal.reason);
+      }
       const providerId = candidates[index];
       if (!providerId) continue;
 
@@ -239,6 +251,16 @@ export class Orchestrator {
           : await adapter.complete(request, {
           ...(options.signal === undefined ? {} : { signal: options.signal }),
           });
+        if (options.signal?.aborted) {
+          throw new OrchestratorAbortedError(task.taskId, options.signal.reason);
+        }
+        if (this.acceptCompletion && !this.acceptCompletion(completion, providerId)) {
+          throw new ProviderFailure(
+            'content_filtered',
+            'Provider returned a completion with no usable content',
+            { providerId },
+          );
+        }
         this.health.markHealthy(providerId);
         const successAttempt: AttemptRecord = {
           providerId,
@@ -261,6 +283,9 @@ export class Orchestrator {
           ...(snapshot === null ? {} : { snapshot }),
         };
       } catch (error) {
+        if (options.signal?.aborted || error instanceof OrchestratorAbortedError) {
+          throw new OrchestratorAbortedError(task.taskId, error);
+        }
         const failure: ProviderFailure = providerFailureFromUnknown(error, providerId);
         failureCount += 1;
         this.health.markFailure(providerId, failure.kind, {

@@ -195,6 +195,21 @@ export function detectLimitText(text: string): DetectedFailureText | null {
   return null;
 }
 
+/**
+ * Raised when the caller aborts a run on purpose (Esc / Stop button). It is not a
+ * provider failure: the orchestrator must stop immediately instead of falling back
+ * to the next provider.
+ */
+export class OrchestratorAbortedError extends Error {
+  readonly taskId: string;
+
+  constructor(taskId: string, cause?: unknown) {
+    super('The agent run was cancelled by the user', cause === undefined ? undefined : { cause });
+    this.name = 'AbortError';
+    this.taskId = taskId;
+  }
+}
+
 export function providerFailureFromUnknown(error: unknown, providerId: string): ProviderFailure {
   if (error instanceof ProviderFailure) {
     if (!error.providerId) error.providerId = providerId;

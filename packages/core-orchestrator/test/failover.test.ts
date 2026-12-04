@@ -162,4 +162,24 @@ describe('orchestrator failover with context handoff', () => {
     expect(openrouter.completeCalls).toHaveLength(1);
     expect(groq.completeCalls).toHaveLength(0);
   });
+
+  it('rejects an empty completion and continues with the next provider', async () => {
+    const empty = new FakeAdapter({
+      id: 'openrouter',
+      handler: async () => makeCompletion('openrouter', ''),
+    });
+    const groq = new FakeAdapter({ id: 'groq' });
+    const orchestrator = new Orchestrator({
+      chain: new FallbackChain(['openrouter', 'groq']),
+      adapters: [empty, groq],
+      acceptCompletion: (completion) =>
+        completion.content.trim().length > 0 || completion.toolCalls.length > 0,
+    });
+
+    const result = await orchestrator.run(makeTask());
+
+    expect(result.providerId).toBe('groq');
+    expect(result.attempts.map((attempt) => attempt.outcome)).toEqual(['failure', 'success']);
+    expect(result.attempts[0]?.failureKind).toBe('content_filtered');
+  });
 });

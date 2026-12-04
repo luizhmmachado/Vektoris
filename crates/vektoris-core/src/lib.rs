@@ -10,6 +10,7 @@ pub mod demo;
 pub mod diff;
 pub mod error;
 pub mod patch;
+pub mod session;
 pub mod worktree;
 
 pub use chain::{ChainConfig, ChainEntry};
@@ -24,4 +25,8 @@ pub use diff::{
 };
 pub use error::{CoreError, CoreResult};
 pub use patch::{HunkDecision, PatchRecord, PatchStatus, PatchStore};
+pub use session::{
+    AttemptInput, AttemptRecord, NewSessionMessage, ProviderHealthRecord, SessionDetail,
+    SessionMessage, SessionStore, SessionSummary,
+};
 pub use worktree::{capture_diff, discover_repo, RepoInfo, ShadowWorktree};

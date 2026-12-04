@@ -2,6 +2,7 @@ use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
@@ -420,6 +421,51 @@ pub fn run_process<F>(spec: &CliSpec, on_line: F) -> CoreResult<ProcessResult>
 where
     F: Fn(&str, StreamKind) + Send + Sync + 'static,
 {
+    run_process_inner(spec, on_line, None)
+}
+
+/// Same as [`run_process`], but watches `cancelled` and kills the child process
+/// when the user stops the agent from the UI.
+pub fn run_process_with_cancel<F>(
+    spec: &CliSpec,
+    on_line: F,
+    cancelled: Arc<AtomicBool>,
+) -> CoreResult<ProcessResult>
+where
+    F: Fn(&str, StreamKind) + Send + Sync + 'static,
+{
+    run_process_inner(spec, on_line, Some(cancelled))
+}
+
+#[cfg(unix)]
+fn kill_process_tree(child: &mut std::process::Child) {
+    // The child was spawned in its own process group, so the negative PID
+    // reaches helper processes started by the CLI (for example sh -c ...).
+    unsafe {
+        libc::kill(-(child.id() as i32), libc::SIGKILL);
+    }
+    let _ = child.kill();
+}
+
+#[cfg(not(unix))]
+fn kill_process_tree(child: &mut std::process::Child) {
+    let pid = child.id().to_string();
+    let _ = Command::new("taskkill")
+        .args(["/T", "/F", "/PID", &pid])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = child.kill();
+}
+
+fn run_process_inner<F>(
+    spec: &CliSpec,
+    on_line: F,
+    cancelled: Option<Arc<AtomicBool>>,
+) -> CoreResult<ProcessResult>
+where
+    F: Fn(&str, StreamKind) + Send + Sync + 'static,
+{
     let executable = resolve_cli_command(&spec.command);
     if is_bare_command(&spec.command) && executable == Path::new(&spec.command) {
         return Err(missing_command_error(spec));
@@ -430,6 +476,12 @@ where
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Own process group so cancelling the shell also stops its children.
+        command.process_group(0);
+    }
     if let Some(cwd) = &spec.cwd {
         command.current_dir(cwd);
     }
@@ -468,9 +520,23 @@ where
         }
     });
 
-    let status = child
-        .wait()
-        .map_err(|error| CoreError::Cli(error.to_string()))?;
+    let status = loop {
+        if cancelled
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::SeqCst))
+        {
+            kill_process_tree(&mut child);
+            let _ = child.wait();
+            let _ = stdout_handle.join();
+            let _ = stderr_handle.join();
+            return Err(CoreError::Cli("process cancelled".to_string()));
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => thread::sleep(Duration::from_millis(50)),
+            Err(error) => return Err(CoreError::Cli(error.to_string())),
+        }
+    };
     let _ = stdout_handle.join();
     let _ = stderr_handle.join();
 
@@ -706,6 +772,24 @@ mod tests {
         let lines = lines.lock().expect("lock");
         assert!(lines.contains(&(StreamKind::Stdout, "hello".to_string())));
         assert!(lines.contains(&(StreamKind::Stderr, "oops".to_string())));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancels_a_running_process() {
+        use std::time::Instant;
+
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_flag = Arc::clone(&cancelled);
+        let spec = CliSpec::new("test", "sh").arg("-c").arg("sleep 5");
+        let started = Instant::now();
+        let worker =
+            thread::spawn(move || run_process_with_cancel(&spec, |_line, _kind| {}, worker_flag));
+        thread::sleep(Duration::from_millis(100));
+        cancelled.store(true, Ordering::SeqCst);
+        let result = worker.join().expect("worker thread");
+        assert!(result.is_err());
+        assert!(started.elapsed() < Duration::from_secs(4));
     }
 
     #[test]

@@ -42,4 +42,10 @@ pub enum CoreError {
 
     #[error("cli error: {0}")]
     Cli(String),
+
+    #[error("storage error: {0}")]
+    Storage(String),
+
+    #[error("unknown chat session {0}")]
+    UnknownSession(String),
 }

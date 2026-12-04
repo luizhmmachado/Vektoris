@@ -179,6 +179,58 @@ impl ShadowWorktree {
         Ok(diff)
     }
 
+    /// Rebuilds the shadow worktree from the real workspace after approved
+    /// patches are written, then commits that state as the new diff baseline.
+    /// This keeps review/apply semantics intact while preventing the next CLI
+    /// run from re-proposing changes that were already accepted.
+    pub fn sync_applied_files(&self, files: &[String]) -> CoreResult<String> {
+        self.reset()?;
+        for file in files {
+            let relative = Path::new(file);
+            if relative.is_absolute()
+                || relative
+                    .components()
+                    .any(|component| matches!(component, std::path::Component::ParentDir))
+            {
+                return Err(CoreError::Git {
+                    command: "sync shadow worktree".to_string(),
+                    stderr: format!("refusing to copy an unsafe path: {file}"),
+                });
+            }
+            let source = self.repo_root.join(relative);
+            let target = self.path.join(relative);
+            if source.is_file() {
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::copy(&source, &target)?;
+            } else if target.exists() {
+                fs::remove_file(&target)?;
+            }
+        }
+        git_ok(&self.path, &["add", "-A"])?;
+        let staged = git(&self.path, &["diff", "--cached", "--quiet"])?;
+        if !staged.success {
+            git_ok(
+                &self.path,
+                &[
+                    "-c",
+                    "user.name=Vektoris",
+                    "-c",
+                    "user.email=vektoris@localhost",
+                    "commit",
+                    "--no-verify",
+                    "-m",
+                    "vektoris: sync applied patches",
+                ],
+            )?;
+        }
+        Ok(git_ok(&self.path, &["rev-parse", "--short", "HEAD"])
+            .unwrap_or_default()
+            .trim()
+            .to_string())
+    }
+
     pub fn changed_files(&self) -> CoreResult<Vec<String>> {
         let output = git_ok(&self.path, &["status", "--porcelain"])?;
         Ok(output
@@ -285,6 +337,41 @@ mod tests {
             fs::read_to_string(shadow.path.join("README.md")).expect("read"),
             "hello\n"
         );
+        shadow.remove().expect("remove");
+    }
+
+    #[test]
+    fn syncs_applied_files_and_moves_the_diff_baseline() {
+        let repo = init_repo();
+        let parent = tempfile::tempdir().expect("worktree parent");
+        let shadow_path = parent.path().join("shadow");
+        let shadow = ShadowWorktree::create(repo.path(), &shadow_path, None).expect("create");
+
+        fs::write(shadow.path.join("README.md"), "hello\nagent draft\n").expect("shadow write");
+        assert!(!shadow.capture_diff().expect("draft diff").is_empty());
+
+        fs::write(repo.path().join("README.md"), "hello\napproved\n").expect("apply");
+        let base = shadow
+            .sync_applied_files(&["README.md".to_string()])
+            .expect("sync");
+        assert!(!base.is_empty());
+        assert_eq!(
+            fs::read_to_string(shadow.path.join("README.md")).expect("shadow read"),
+            "hello\napproved\n"
+        );
+        assert!(shadow.capture_diff().expect("clean diff").is_empty());
+        assert_eq!(
+            base,
+            git_ok(&shadow.path, &["rev-parse", "--short", "HEAD"])
+                .expect("head")
+                .trim()
+        );
+
+        fs::write(shadow.path.join("README.md"), "hello\napproved\nnext\n").expect("next edit");
+        let next = shadow.capture_diff().expect("next diff");
+        assert!(next.contains("+next"));
+        assert!(!next.contains("agent draft"));
+
         shadow.remove().expect("remove");
     }
 

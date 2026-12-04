@@ -1,14 +1,19 @@
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
+use std::time::Duration;
 
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, PtySize};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, CoreResult};
+
+const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_millis(1_500);
+const MAX_SHELL_PATH_LENGTH: usize = 8_192;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -61,6 +66,292 @@ pub struct ProcessResult {
     pub exit_code: i32,
     pub stdout: String,
     pub stderr: String,
+}
+
+fn is_bare_command(command: &str) -> bool {
+    !command.is_empty()
+        && !Path::new(command).is_absolute()
+        && !command.contains(std::path::MAIN_SEPARATOR)
+        && !command.contains('/')
+        && !command.contains('\\')
+}
+
+fn home_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let home = std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    home
+}
+
+#[cfg(unix)]
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+
+    match std::fs::metadata(path) {
+        Ok(metadata) => metadata.is_file() && metadata.permissions().mode() & 0o111 != 0,
+        Err(_) => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn is_executable(path: &Path) -> bool {
+    path.is_file()
+}
+
+#[cfg(windows)]
+fn executable_names(command: &str) -> Vec<String> {
+    if Path::new(command).extension().is_some() {
+        return vec![command.to_string()];
+    }
+    let extensions = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
+    let mut names = vec![command.to_string()];
+    names.extend(
+        extensions
+            .split(';')
+            .filter(|extension| !extension.is_empty())
+            .map(|extension| format!("{command}{}", extension.to_ascii_lowercase())),
+    );
+    names
+}
+
+#[cfg(not(windows))]
+fn executable_names(command: &str) -> Vec<String> {
+    vec![command.to_string()]
+}
+
+fn node_version_bin_dirs(home: &Path) -> Vec<PathBuf> {
+    let nvm_root = home.join(".nvm/versions/node");
+    let fnm_root = home.join(".local/share/fnm/node-versions");
+    let mut versions = Vec::new();
+    for root in [nvm_root, fnm_root] {
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let bin = if path.starts_with(home.join(".nvm")) {
+                path.join("bin")
+            } else {
+                path.join("installation/bin")
+            };
+            versions.push((entry.file_name().to_string_lossy().into_owned(), bin));
+        }
+    }
+    versions.sort_by(|left, right| right.0.cmp(&left.0));
+    versions.into_iter().map(|(_, bin)| bin).collect()
+}
+
+/// Install locations that user-level tooling writes to but that a desktop
+/// session launcher usually leaves out of `PATH`.
+fn well_known_bin_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = home_dir() {
+        #[cfg(windows)]
+        {
+            if let Some(app_data) = std::env::var_os("APPDATA") {
+                dirs.push(PathBuf::from(app_data).join("npm"));
+            }
+            if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+                dirs.push(PathBuf::from(&local_app_data).join("pnpm"));
+                dirs.push(PathBuf::from(&local_app_data).join("bun/bin"));
+            }
+            dirs.push(home.join(".bun/bin"));
+            dirs.push(home.join(".cargo/bin"));
+        }
+        #[cfg(not(windows))]
+        {
+            dirs.push(home.join(".opencode/bin"));
+            dirs.push(home.join(".local/bin"));
+            dirs.push(home.join(".bun/bin"));
+            dirs.push(home.join(".cargo/bin"));
+            dirs.push(home.join(".volta/bin"));
+            dirs.push(home.join(".npm-global/bin"));
+            dirs.push(home.join(".local/share/pnpm"));
+            dirs.push(home.join("Library/pnpm"));
+            dirs.extend(node_version_bin_dirs(&home));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        dirs.push(PathBuf::from("/opt/homebrew/sbin"));
+    }
+    #[cfg(unix)]
+    {
+        dirs.push(PathBuf::from("/usr/local/bin"));
+        dirs.push(PathBuf::from("/usr/local/sbin"));
+        dirs.push(PathBuf::from("/snap/bin"));
+    }
+    dirs
+}
+
+fn sanitize_shell_path(raw: &str) -> Option<OsString> {
+    let line = raw.lines().map(str::trim).rfind(|line| !line.is_empty())?;
+    if line.len() > MAX_SHELL_PATH_LENGTH {
+        return None;
+    }
+    let dirs: Vec<&str> = line
+        .split(':')
+        .filter(|entry| {
+            entry.starts_with('/') && std::fs::metadata(entry).is_ok_and(|meta| meta.is_dir())
+        })
+        .collect();
+    if dirs.is_empty() {
+        return None;
+    }
+    Some(OsString::from(dirs.join(":")))
+}
+
+#[cfg(unix)]
+fn probe_login_shell_path() -> Option<OsString> {
+    if std::env::var_os("VEKTORIS_DISABLE_SHELL_PATH").is_some() {
+        return None;
+    }
+    let shell = std::env::var_os("SHELL")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| OsString::from("/bin/sh"));
+    let is_fish = Path::new(&shell)
+        .file_name()
+        .is_some_and(|name| name == "fish");
+    let script = if is_fish {
+        "string join : $PATH"
+    } else {
+        "printf %s \"$PATH\""
+    };
+    let (sender, receiver) = mpsc::channel::<Option<String>>();
+    thread::spawn(move || {
+        let output = Command::new(&shell)
+            .arg("-l")
+            .arg("-c")
+            .arg(script)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output();
+        let value = output
+            .ok()
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned());
+        let _ = sender.send(value);
+    });
+    let raw = receiver.recv_timeout(LOGIN_SHELL_TIMEOUT).ok().flatten()?;
+    sanitize_shell_path(&raw)
+}
+
+#[cfg(not(unix))]
+fn probe_login_shell_path() -> Option<OsString> {
+    None
+}
+
+fn login_shell_path() -> Option<OsString> {
+    static CACHE: OnceLock<Option<OsString>> = OnceLock::new();
+    CACHE.get_or_init(probe_login_shell_path).clone()
+}
+
+fn dedupe_existing_dirs(dirs: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut result = Vec::new();
+    for dir in dirs {
+        if dir.as_os_str().is_empty() || !dir.is_dir() {
+            continue;
+        }
+        if seen.contains(&dir) {
+            continue;
+        }
+        seen.push(dir.clone());
+        result.push(dir);
+    }
+    result
+}
+
+/// Directories used to locate CLI binaries and forwarded to child processes.
+///
+/// The desktop session `PATH` comes from the launcher and is often much
+/// shorter than the one a login shell builds, so the login shell `PATH` and
+/// the usual user-level install directories are appended.
+pub fn cli_search_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(path) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path));
+    }
+    if let Some(path) = login_shell_path() {
+        dirs.extend(std::env::split_paths(&path));
+    }
+    dirs.extend(well_known_bin_dirs());
+    dedupe_existing_dirs(dirs)
+}
+
+/// `PATH` value that includes the CLI install directories.
+pub fn cli_path_env() -> Option<OsString> {
+    std::env::join_paths(cli_search_dirs()).ok()
+}
+
+fn resolve_in_dirs(command: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    let names = executable_names(command);
+    for dir in dirs {
+        for name in &names {
+            let candidate = dir.join(name);
+            if is_executable(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Resolves a bare command name to an absolute path using `cli_search_dirs`.
+///
+/// Commands that already carry a path (absolute or relative) are returned
+/// untouched; when nothing is found the original command is preserved so the
+/// spawn error still mentions it.
+pub fn resolve_cli_command(command: &str) -> PathBuf {
+    if !is_bare_command(command) {
+        return PathBuf::from(command);
+    }
+    resolve_in_dirs(command, &cli_search_dirs()).unwrap_or_else(|| PathBuf::from(command))
+}
+
+fn missing_command_error(spec: &CliSpec) -> CoreError {
+    let env_hint = match spec.provider_id.as_str() {
+        "opencode-cli" => " or set VEKTORIS_OPENCODE_BIN",
+        "codex-cli" => " or set VEKTORIS_CODEX_BIN",
+        _ => "",
+    };
+    CoreError::Cli(format!(
+        "`{}` was not found in PATH nor in the usual install locations. Install the CLI{env_hint}.",
+        spec.command
+    ))
+}
+
+fn apply_path_env(command: &mut Command, spec: &CliSpec) {
+    let sets_path = spec
+        .env
+        .iter()
+        .any(|(key, _)| key.eq_ignore_ascii_case("PATH"));
+    if sets_path {
+        return;
+    }
+    if let Some(path) = cli_path_env() {
+        command.env("PATH", path);
+    }
+}
+
+fn apply_pty_path_env(command: &mut CommandBuilder, spec: &CliSpec) {
+    let sets_path = spec
+        .env
+        .iter()
+        .any(|(key, _)| key.eq_ignore_ascii_case("PATH"));
+    if sets_path {
+        return;
+    }
+    if let Some(path) = cli_path_env() {
+        command.env("PATH", path);
+    }
 }
 
 pub fn run_spec(
@@ -129,7 +420,11 @@ pub fn run_process<F>(spec: &CliSpec, on_line: F) -> CoreResult<ProcessResult>
 where
     F: Fn(&str, StreamKind) + Send + Sync + 'static,
 {
-    let mut command = Command::new(&spec.command);
+    let executable = resolve_cli_command(&spec.command);
+    if is_bare_command(&spec.command) && executable == Path::new(&spec.command) {
+        return Err(missing_command_error(spec));
+    }
+    let mut command = Command::new(executable);
     command
         .args(&spec.args)
         .stdin(Stdio::null())
@@ -141,6 +436,7 @@ where
     for (key, value) in &spec.env {
         command.env(key, value);
     }
+    apply_path_env(&mut command, spec);
 
     let mut child = command
         .spawn()
@@ -244,12 +540,16 @@ pub fn run_pty<F>(
 where
     F: FnMut(&[u8], StreamKind),
 {
+    let executable = resolve_cli_command(&spec.command);
+    if is_bare_command(&spec.command) && executable == Path::new(&spec.command) {
+        return Err(missing_command_error(spec));
+    }
     let pty_system = native_pty_system();
     let pair = pty_system
         .openpty(PtySize::default())
         .map_err(|error| CoreError::Cli(error.to_string()))?;
 
-    let mut command = CommandBuilder::new(&spec.command);
+    let mut command = CommandBuilder::new(executable);
     command.args(&spec.args);
     if let Some(cwd) = &spec.cwd {
         command.cwd(cwd);
@@ -258,6 +558,7 @@ where
         command.env(key, value);
     }
     command.env("TERM", "xterm-256color");
+    apply_pty_path_env(&mut command, spec);
 
     let mut child = pair
         .slave
@@ -378,5 +679,41 @@ mod tests {
         let result = run_pty(&spec, None, |chunk, _| output.extend_from_slice(chunk)).expect("pty");
         assert_eq!(result.exit_code, 0);
         assert!(String::from_utf8_lossy(&output).contains("pty-ok"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolves_commands_from_extra_bin_dirs() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let binary = dir.path().join("fake-opencode");
+        std::fs::write(&binary, "#!/bin/sh\n").expect("write");
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let dirs = vec![dir.path().to_path_buf()];
+        assert_eq!(resolve_in_dirs("fake-opencode", &dirs), Some(binary));
+        assert_eq!(resolve_in_dirs("missing-opencode", &dirs), None);
+    }
+
+    #[test]
+    fn keeps_explicit_paths_untouched() {
+        assert_eq!(
+            resolve_cli_command("/opt/tools/opencode"),
+            PathBuf::from("/opt/tools/opencode")
+        );
+        assert_eq!(
+            resolve_cli_command("./bin/codex"),
+            PathBuf::from("./bin/codex")
+        );
+    }
+
+    #[test]
+    fn reports_missing_cli_with_actionable_message() {
+        let spec = CliSpec::new("codex-cli", "vektoris-cli-that-does-not-exist");
+        let error = run_pty(&spec, None, |_, _| {}).expect_err("missing cli");
+        let message = error.to_string();
+        assert!(message.contains("was not found in PATH"));
+        assert!(message.contains("VEKTORIS_CODEX_BIN"));
     }
 }

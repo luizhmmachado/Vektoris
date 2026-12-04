@@ -260,6 +260,11 @@ Tier 3 adds the embedded CLIs and local/paid targets:
 - **Ollama** — `http://localhost:11434/v1`, no key.
 - **OpenAI / custom OpenAI-compatible endpoint** — explicit paid fallbacks.
 
+CLI binaries are resolved from the desktop session `PATH`, the login shell `PATH` and the
+usual user-level install directories (`~/.opencode/bin`, `~/.local/bin`, `~/.bun/bin`,
+nvm/fnm node bins, Homebrew), so a GUI launch finds CLIs installed from a terminal.
+Override the lookup with `VEKTORIS_OPENCODE_BIN` / `VEKTORIS_CODEX_BIN`.
+
 Default priority chain:
 
 ```text

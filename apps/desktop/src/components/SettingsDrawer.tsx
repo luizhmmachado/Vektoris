@@ -1187,6 +1187,9 @@ export function SettingsDrawer({
                 const connection = cliConnections.find((item) => item.providerId === provider.id);
                 const account = connection?.account?.trim();
                 const connected = connection?.connected ?? false;
+                // CLI_PROVIDER_IDS only lists CLIs that publish an install hint.
+                const installCommand =
+                  provider.id === 'copilot-cli' ? 'npm install -g @github/copilot' : null;
                 const providerUsage = usage.find((item) => item.providerId === provider.id);
                 const remaining = remainingLabel(providerUsage);
                 return (
@@ -1199,7 +1202,13 @@ export function SettingsDrawer({
                       <span className={`mono connection-state ${connected ? 'is-on' : 'is-off'}`}>
                         {connected ? '● Conectado' : '○ Não conectado'}
                         {connected && account ? ` · ${account}` : ''}
+                        {connection?.installed === false ? ' · CLI não encontrado' : ''}
                       </span>
+                      {connection?.installed === false && installCommand ? (
+                        <span className="mono chain-meta">
+                          {`Instale com \`${installCommand}\` (Node 22+) e rode o login de novo.`}
+                        </span>
+                      ) : null}
                       <span className="mono chain-meta">
                         {provider.cli?.command ?? provider.id} · {provider.cli?.loginArgs.join(' ')}
                       </span>

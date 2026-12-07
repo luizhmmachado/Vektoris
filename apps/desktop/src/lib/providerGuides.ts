@@ -182,6 +182,17 @@ const PROVIDER_GUIDES: Record<string, ProviderGuide> = {
     ],
     note: 'O login fica no diretório do Codex, não no banco do Vektoris.',
   },
+  'copilot-cli': {
+    keyUrl: 'https://github.com/settings/personal-access-tokens/new',
+    docsUrl: 'https://docs.github.com/en/copilot/how-tos/copilot-cli',
+    steps: [
+      'Garanta uma assinatura Copilot: Student, Pro, Business ou Enterprise.',
+      'Com Node 22+, rode `npm install -g @github/copilot`.',
+      'Rode `copilot login --device-code` no terminal ou use Runtime → Start OAuth flow aqui dentro.',
+      'Sem login: gere um token fine-grained com a permissão “Copilot Requests” e exporte em COPILOT_GITHUB_TOKEN (ou GH_TOKEN/GITHUB_TOKEN) antes de abrir o Vektoris.',
+    ],
+    note: 'A assinatura é a mesma do Copilot no VS Code e no GitHub; o Vektoris nunca pede uma API key da OpenAI. Se a organização bloqueou o Copilot CLI, `copilot` falha mesmo com login feito.',
+  },
   ollama: {
     keyUrl: 'https://ollama.com/download',
     docsUrl: 'https://github.com/ollama/ollama/blob/main/docs/openai.md',

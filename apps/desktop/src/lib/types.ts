@@ -164,6 +164,8 @@ export interface CredentialImportOutcome {
 export interface CliConnection {
   providerId: string;
   connected: boolean;
+  /** The CLI binary answered its version probe; without it a login of its own cannot run. */
+  installed?: boolean;
   account?: string;
   source?: 'cli' | 'credentials';
   detail?: string;

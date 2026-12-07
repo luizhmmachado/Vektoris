@@ -8,6 +8,7 @@
     "github-models",
     "opencode-cli",
     "codex-cli",
+    "copilot-cli",
     "nvidia-nim",
     "mistral",
     "cloudflare-workers-ai",
@@ -540,6 +541,43 @@
         "runArgs": [
           "exec",
           "--json"
+        ]
+      }
+    },
+    {
+      "id": "copilot-cli",
+      "displayName": "GitHub Copilot CLI (Copilot seat)",
+      "kind": "cli",
+      "tier": 3,
+      "transport": "cli",
+      "defaultModel": "auto",
+      "envVars": [
+        "GITHUB_MODELS_TOKEN"
+      ],
+      "requiresApiKey": false,
+      "capabilities": {
+        "streaming": true,
+        "tools": true,
+        "structuredOutputs": false,
+        "jsonMode": true
+      },
+      "freeTier": {
+        "available": true,
+        "notes": "Uses the Copilot seat you already have (Student, Pro, Business or Enterprise) through copilot login or a Copilot-enabled token in COPILOT_GITHUB_TOKEN/GH_TOKEN/GITHUB_TOKEN.",
+        "requiresCard": false
+      },
+      "docsUrl": "https://docs.github.com/en/copilot/how-tos/copilot-cli",
+      "cli": {
+        "command": "copilot",
+        "loginArgs": [
+          "login",
+          "--device-code"
+        ],
+        "runArgs": [
+          "-p",
+          "--output-format",
+          "json",
+          "--silent"
         ]
       }
     },

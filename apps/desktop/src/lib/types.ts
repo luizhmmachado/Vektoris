@@ -124,12 +124,7 @@ export interface WorkspaceView {
   task: TaskView;
 }
 
-export type TimelineType =
-  | 'status'
-  | 'handoff'
-  | 'patch'
-  | 'error'
-  | 'system';
+export type TimelineType = 'status' | 'handoff' | 'patch' | 'error' | 'system';
 
 export interface TimelineEntry {
   id: string;
@@ -155,6 +150,33 @@ export interface BootstrapPayload {
   recentWorkspaces: string[];
   sessions: ChatSessionSummary[];
   providerHealth: ProviderHealthRecord[];
+  cliConnections: CliConnection[];
+  usage: ProviderUsage[];
+}
+
+export interface CliConnection {
+  providerId: string;
+  connected: boolean;
+  account?: string;
+  source?: 'cli' | 'credentials';
+  detail?: string;
+}
+
+export interface ProviderUsageWindow {
+  label: string;
+  usedPercent: number;
+  remainingPercent: number;
+  resetsInSeconds?: number;
+}
+
+export interface ProviderUsage {
+  providerId: string;
+  account: string;
+  plan: string;
+  remainingPercent: number;
+  resetAt?: string;
+  windows: ProviderUsageWindow[];
+  fetchedAt: string;
 }
 
 export type ChatRole = 'system' | 'user' | 'assistant' | 'tool';

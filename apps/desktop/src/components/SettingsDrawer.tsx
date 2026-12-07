@@ -6,11 +6,18 @@ import {
   guideFor,
   type CustomProviderExample,
 } from '../lib/providerGuides';
-import type { BridgeStatus, ChainConfig, CredentialStatus, ProviderPreset } from '../lib/types';
+import type {
+  BridgeStatus,
+  ChainConfig,
+  CliConnection,
+  CredentialStatus,
+  ProviderPreset,
+  ProviderUsage,
+} from '../lib/types';
 
 export type SettingsTab = 'guide' | 'providers' | 'credentials' | 'runtime';
 
-interface SettingsDrawerProps {
+export interface SettingsDrawerProps {
   open: boolean;
   tab: SettingsTab;
   providers: ProviderPreset[];
@@ -33,6 +40,53 @@ interface SettingsDrawerProps {
   }) => void;
   onDeleteCustomProvider: (providerId: string) => void;
   bridgeStatus?: BridgeStatus;
+  cliConnections: CliConnection[];
+  usage: ProviderUsage[];
+  usageRefreshing: boolean;
+  onRefreshUsage: () => void;
+}
+
+function formatShare(percent: number): string {
+  const clamped = Math.max(0, Math.min(100, percent));
+  const rounded = Math.round(clamped * 10) / 10;
+  return `${Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1)}% restante`;
+}
+
+function formatWhen(iso: string): string {
+  const when = new Date(iso);
+  if (Number.isNaN(when.getTime())) return 'agora';
+  const minutes = Math.round((Date.now() - when.getTime()) / 60_000);
+  if (minutes < 1) return 'agora';
+  if (minutes < 60) return `há ${minutes} min`;
+  return when.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+}
+
+function formatReset(iso: string): string {
+  const when = new Date(iso);
+  if (Number.isNaN(when.getTime())) return iso;
+  const hours = Math.max(0, Math.round((when.getTime() - Date.now()) / 3_600_000));
+  if (hours < 24) return `${hours}h`;
+  return `${Math.round(hours / 24)}d`;
+}
+
+/** The tightest window carries the headline percentage; the rest is detail. */
+export function remainingLabel(usage?: ProviderUsage): string | null {
+  if (!usage) return null;
+  const tightest = usage.windows.reduce<ProviderUsage['windows'][number] | undefined>(
+    (current, item) =>
+      !current || item.remainingPercent < current.remainingPercent ? item : current,
+    undefined,
+  );
+  const share = formatShare(tightest ? tightest.remainingPercent : usage.remainingPercent);
+  return tightest ? `${share} · ${tightest.label}` : share;
+}
+
+/** Warn under 10% and flag anything under 3% as critical. */
+export function remainingTone(usage?: ProviderUsage): 'ok' | 'warn' | 'low' {
+  if (!usage) return 'ok';
+  if (usage.remainingPercent <= 3) return 'low';
+  if (usage.remainingPercent <= 10) return 'warn';
+  return 'ok';
 }
 
 const TIER_LABEL: Record<number, string> = {
@@ -58,6 +112,10 @@ export function SettingsDrawer({
   onSaveCustomProvider,
   onDeleteCustomProvider,
   bridgeStatus,
+  cliConnections,
+  usage,
+  usageRefreshing,
+  onRefreshUsage,
 }: SettingsDrawerProps) {
   const [draft, setDraft] = useState<ChainConfig>(chain);
   const [secrets, setSecrets] = useState<Record<string, string>>({});
@@ -764,6 +822,14 @@ export function SettingsDrawer({
                 <button type="button" className="mini-button" onClick={() => onTab('guide')}>
                   Abrir guia completo
                 </button>
+                <button
+                  type="button"
+                  className="mini-button"
+                  disabled={usageRefreshing}
+                  onClick={onRefreshUsage}
+                >
+                  {usageRefreshing ? 'Atualizando…' : 'Atualizar uso'}
+                </button>
               </div>
               <div className="credential-list">
                 {providers
@@ -779,6 +845,12 @@ export function SettingsDrawer({
                     const status = credentialMap.get(provider.id);
                     const configured = status?.configured ?? false;
                     const guide = guideFor(provider);
+                    const connection = cliConnections.find(
+                      (item) => item.providerId === provider.id,
+                    );
+                    const providerUsage = usage.find((item) => item.providerId === provider.id);
+                    const remaining = remainingLabel(providerUsage);
+                    const tone = remainingTone(providerUsage);
                     return (
                       <div className="credential-item" key={provider.id}>
                         <div className="credential-head">
@@ -788,12 +860,47 @@ export function SettingsDrawer({
                               {provider.envVars.join(', ') || 'sem variável de ambiente'}
                             </span>
                           </div>
-                          <span
-                            className={`badge mono ${configured ? 'badge-green' : 'badge-amber'}`}
-                          >
-                            {configured ? 'CONFIGURADO' : 'PENDENTE'}
+                          <span className="credential-badges">
+                            {remaining ? (
+                              <span className={`badge mono badge-usage-${tone}`}>{remaining}</span>
+                            ) : null}
+                            {connection?.connected ? (
+                              <span className="badge mono badge-green">CONECTADO</span>
+                            ) : null}
+                            <span
+                              className={`badge mono ${configured ? 'badge-green' : 'badge-amber'}`}
+                            >
+                              {configured ? 'CONFIGURADO' : 'PENDENTE'}
+                            </span>
                           </span>
                         </div>
+                        {providerUsage ? (
+                          <div className="usage-block">
+                            <div className="usage-meter" role="presentation">
+                              <span
+                                className={`usage-meter-fill usage-${tone}`}
+                                style={{
+                                  width: `${Math.max(0, Math.min(100, providerUsage.remainingPercent))}%`,
+                                }}
+                              />
+                            </div>
+                            <div className="usage-meta mono">
+                              {providerUsage.plan ? <span>{providerUsage.plan}</span> : null}
+                              {providerUsage.account ? <span>{providerUsage.account}</span> : null}
+                              {providerUsage.windows.length > 1
+                                ? providerUsage.windows.map((item) => (
+                                    <span key={item.label}>
+                                      {item.label}: {formatShare(item.remainingPercent)}
+                                    </span>
+                                  ))
+                                : null}
+                              {providerUsage.resetAt ? (
+                                <span>renova em {formatReset(providerUsage.resetAt)}</span>
+                              ) : null}
+                              <span>atualizado {formatWhen(providerUsage.fetchedAt)}</span>
+                            </div>
+                          </div>
+                        ) : null}
                         {provider.requiresAccountId ? (
                           <div className="account-id-row">
                             <input
@@ -951,24 +1058,44 @@ export function SettingsDrawer({
                 CLI agents run inside a real PTY. OAuth device flows open here and keep the terminal
                 interactive, including prompts that need keyboard input.
               </p>
-              {cliProviders.map((provider) => (
-                <div className="runtime-card" key={provider.id}>
-                  <div>
-                    <strong>{provider.displayName}</strong>
-                    <span className="mono chain-meta">
-                      {provider.cli?.command ?? provider.id} · {provider.cli?.loginArgs.join(' ')}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    className="ghost-button"
-                    disabled={busy}
-                    onClick={() => onStartAuth(provider.id)}
+              {cliProviders.map((provider) => {
+                const connection = cliConnections.find((item) => item.providerId === provider.id);
+                const account = connection?.account?.trim();
+                const connected = connection?.connected ?? false;
+                const providerUsage = usage.find((item) => item.providerId === provider.id);
+                const remaining = remainingLabel(providerUsage);
+                return (
+                  <div
+                    className={`runtime-card ${connected ? 'is-connected' : ''}`}
+                    key={provider.id}
                   >
-                    Start OAuth flow
-                  </button>
-                </div>
-              ))}
+                    <div>
+                      <strong>{provider.displayName}</strong>
+                      <span className={`mono connection-state ${connected ? 'is-on' : 'is-off'}`}>
+                        {connected ? '● Conectado' : '○ Não conectado'}
+                        {connected && account ? ` · ${account}` : ''}
+                      </span>
+                      <span className="mono chain-meta">
+                        {provider.cli?.command ?? provider.id} · {provider.cli?.loginArgs.join(' ')}
+                      </span>
+                      {remaining ? (
+                        <span className={`mono usage-inline usage-${remainingTone(providerUsage)}`}>
+                          {remaining}
+                          {providerUsage?.plan ? ` · ${providerUsage.plan}` : ''}
+                        </span>
+                      ) : null}
+                    </div>
+                    <button
+                      type="button"
+                      className="ghost-button"
+                      disabled={busy}
+                      onClick={() => onStartAuth(provider.id)}
+                    >
+                      {connected ? 'Reconectar' : 'Start OAuth flow'}
+                    </button>
+                  </div>
+                );
+              })}
               <div className="runtime-note">
                 <span className="mono eyebrow">KEYRING CAVEAT</span>
                 <p className="drawer-copy">

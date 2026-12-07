@@ -25,6 +25,7 @@ import {
   onStatus,
   onTimeline,
   onToast,
+  onUsage,
 } from './lib/api';
 import { findPatch, nextPatchId, selectedHunkIds, summarizePatches } from './lib/review';
 import { runAgentTask } from './lib/cloud';
@@ -34,7 +35,9 @@ import type {
   BridgeStatus,
   ChatSessionDetail,
   ChatSessionSummary,
+  CliConnection,
   HunkDecision,
+  ProviderUsage,
   ToastEvent,
 } from './lib/types';
 
@@ -93,6 +96,9 @@ export function App() {
   const [command, setCommand] = useState('');
   const [mode, setMode] = useState<'auto' | 'pinned'>('auto');
   const [bridgeStatus, setBridgeStatus] = useState<BridgeStatus | undefined>();
+  const [cliConnections, setCliConnections] = useState<CliConnection[]>([]);
+  const [usage, setUsage] = useState<ProviderUsage[]>([]);
+  const [usageRefreshing, setUsageRefreshing] = useState(false);
   const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [session, setSession] = useState<ChatSessionDetail | null>(null);
@@ -118,6 +124,8 @@ export function App() {
     try {
       const next = await api.bootstrap();
       setPayload(next);
+      setCliConnections(next.cliConnections ?? []);
+      setUsage(next.usage ?? []);
       const scoped = next.sessions.filter(
         (item) => !next.workspace.root || item.workspaceRoot === next.workspace.root,
       );
@@ -138,7 +146,10 @@ export function App() {
   }, [refresh]);
 
   useEffect(() => {
-    void api.bridgeStatus().then(setBridgeStatus).catch(() => undefined);
+    void api
+      .bridgeStatus()
+      .then(setBridgeStatus)
+      .catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -196,78 +207,111 @@ export function App() {
       });
     };
 
-    register(onPatches((patches) => {
-      setPayload((current) => (current ? { ...current, patches } : current));
-    }), () => undefined);
+    register(
+      onPatches((patches) => {
+        setPayload((current) => (current ? { ...current, patches } : current));
+      }),
+      () => undefined,
+    );
 
-    register(onTimeline((entry) => {
-      setPayload((current) => {
-        if (!current || current.timeline.some((item) => item.id === entry.id)) {
-          return current;
+    register(
+      onTimeline((entry) => {
+        setPayload((current) => {
+          if (!current || current.timeline.some((item) => item.id === entry.id)) {
+            return current;
+          }
+          return { ...current, timeline: [...current.timeline, entry] };
+        });
+      }),
+      () => undefined,
+    );
+
+    register(
+      onStatus((task) => {
+        setPayload((current) =>
+          current ? { ...current, workspace: { ...current.workspace, task } } : current,
+        );
+      }),
+      () => undefined,
+    );
+
+    register(
+      onAgentOutput((event) => {
+        const chunk = event.data ? decodeBase64(event.data) : event.text;
+        terminalRef.current?.write(chunk);
+        textBufferRef.current = `${textBufferRef.current}${event.text}`.slice(-MAX_TEXT_OUTPUT);
+        if (textFlushRef.current === null) {
+          textFlushRef.current = window.setTimeout(() => {
+            textFlushRef.current = null;
+            setTerminalOutput(textBufferRef.current);
+          }, 400);
         }
-        return { ...current, timeline: [...current.timeline, entry] };
-      });
-    }), () => undefined);
+        setTerminalOpen(true);
+      }),
+      () => undefined,
+    );
 
-    register(onStatus((task) => {
-      setPayload((current) =>
-        current ? { ...current, workspace: { ...current.workspace, task } } : current,
-      );
-    }), () => undefined);
+    register(
+      onToast((event) => {
+        setToast(event);
+      }),
+      () => undefined,
+    );
 
-    register(onAgentOutput((event) => {
-      const chunk = event.data ? decodeBase64(event.data) : event.text;
-      terminalRef.current?.write(chunk);
-      textBufferRef.current = `${textBufferRef.current}${event.text}`.slice(-MAX_TEXT_OUTPUT);
-      if (textFlushRef.current === null) {
-        textFlushRef.current = window.setTimeout(() => {
-          textFlushRef.current = null;
-          setTerminalOutput(textBufferRef.current);
-        }, 400);
-      }
-      setTerminalOpen(true);
-    }), () => undefined);
+    register(
+      onProcessExit((event) => {
+        if (processIdRef.current === event.processId) {
+          setRunning(false);
+        }
+        // A login or agent run just finished: re-read the stored credentials.
+        void refreshConnections();
+        void refreshUsage();
+      }),
+      () => undefined,
+    );
 
-    register(onToast((event) => {
-      setToast(event);
-    }), () => undefined);
+    register(
+      onChatMessage((message) => {
+        const providerName = message.providerId
+          ? providerNamesRef.current[message.providerId]
+          : undefined;
+        void notifyAssistantComplete(message, providerName);
+      }),
+      () => undefined,
+    );
 
-    register(onProcessExit((event) => {
-      if (processIdRef.current === event.processId) {
-        setRunning(false);
-      }
-    }), () => undefined);
+    register(
+      onChatSessions((sessions) => {
+        setSessions(sessions);
+        setActiveSessionId((current) =>
+          current && sessions.some((item) => item.id === current)
+            ? current
+            : (sessions[0]?.id ?? null),
+        );
+      }),
+      () => undefined,
+    );
 
-    register(onChatMessage((message) => {
-      const providerName = message.providerId
-        ? providerNamesRef.current[message.providerId]
-        : undefined;
-      void notifyAssistantComplete(message, providerName);
-    }), () => undefined);
+    register(
+      onBridgePrompt((event) => {
+        if (event.autoDispatch) {
+          setCenterView('chat');
+          sendRef.current(event.prompt, event.sessionId);
+        } else {
+          setCommand(event.prompt);
+        }
+        setToast({ kind: 'info', message: 'Prompt recebido do celular pela rede local' });
+      }),
+      () => undefined,
+    );
 
-    register(onChatSessions((sessions) => {
-      setSessions(sessions);
-      setActiveSessionId((current) =>
-        current && sessions.some((item) => item.id === current)
-          ? current
-          : sessions[0]?.id ?? null,
-      );
-    }), () => undefined);
-
-    register(onBridgePrompt((event) => {
-      if (event.autoDispatch) {
+    register(
+      onCliHandoff((handoff) => {
         setCenterView('chat');
-        sendRef.current(event.prompt, event.sessionId);
-      } else {
-        setCommand(event.prompt);
-      }
-      setToast({ kind: 'info', message: 'Prompt recebido do celular pela rede local' });
-    }), () => undefined);
-
-    register(onCliHandoff((handoff) => {
-      setCenterView('chat');
-      sendRef.current(handoff.prompt);
-    }), () => undefined);
+        sendRef.current(handoff.prompt);
+      }),
+      () => undefined,
+    );
 
     return () => {
       active = false;
@@ -279,8 +323,58 @@ export function App() {
 
   useEffect(() => {
     if (!settingsOpen || settingsTab !== 'runtime') return;
-    void api.bridgeStatus().then(setBridgeStatus).catch(() => undefined);
+    void api
+      .bridgeStatus()
+      .then(setBridgeStatus)
+      .catch(() => undefined);
   }, [settingsOpen, settingsTab]);
+
+  const refreshConnections = useCallback(async () => {
+    try {
+      setCliConnections(await api.cliConnections());
+    } catch {
+      // The status command can time out while a login is still running.
+    }
+  }, []);
+
+  const refreshUsage = useCallback(async () => {
+    setUsageRefreshing(true);
+    try {
+      setUsage(await api.providerUsage());
+    } catch {
+      // Quota endpoints are optional: a failed probe keeps the previous values.
+    } finally {
+      setUsageRefreshing(false);
+    }
+  }, []);
+
+  // The Credentials and Runtime tabs poll while they are visible, so the meter
+  // follows real consumption instead of a stale bootstrap snapshot.
+  useEffect(() => {
+    if (!settingsOpen) return;
+    if (settingsTab !== 'credentials' && settingsTab !== 'runtime') return;
+    let cancelled = false;
+    const tick = async () => {
+      await refreshConnections();
+      if (settingsTab === 'credentials') await refreshUsage();
+      if (cancelled) return;
+      window.setTimeout(tick, 60_000);
+    };
+    void tick();
+    return () => {
+      cancelled = true;
+    };
+  }, [settingsOpen, settingsTab, refreshConnections, refreshUsage]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    void onUsage((next) => setUsage(next)).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, []);
 
   useEffect(() => {
     if (!toast) {
@@ -362,7 +456,10 @@ export function App() {
     }
     void runAction(async () => {
       await api.decidePatch(patch.id, decision);
-      setToast({ kind: 'info', message: `Patch ${decision === 'approve' ? 'aprovado' : 'recusado'}` });
+      setToast({
+        kind: 'info',
+        message: `Patch ${decision === 'approve' ? 'aprovado' : 'recusado'}`,
+      });
     });
   };
 
@@ -497,7 +594,8 @@ export function App() {
         if (target && target.workspaceRoot !== payload.workspace.root) {
           setToast({
             kind: 'error',
-            message: 'Essa conversa pertence a outro workspace. Abra-o no desktop antes de responder.',
+            message:
+              'Essa conversa pertence a outro workspace. Abra-o no desktop antes de responder.',
           });
           return;
         }
@@ -522,7 +620,12 @@ export function App() {
         content: prompt,
       });
       const history = [...target.messages, user];
-      setSession({ ...target, messages: history, messageCount: history.length, updatedAt: user.createdAt });
+      setSession({
+        ...target,
+        messages: history,
+        messageCount: history.length,
+        updatedAt: user.createdAt,
+      });
       setCommand('');
       const result = await runAgentTask(payload, {
         sessionId: target.id,
@@ -546,8 +649,7 @@ export function App() {
         await loadSession(target.id).catch(() => undefined);
       }
       const aborted =
-        controller.signal.aborted ||
-        (cause instanceof Error && cause.name === 'AbortError');
+        controller.signal.aborted || (cause instanceof Error && cause.name === 'AbortError');
       setToast({
         kind: aborted ? 'info' : 'error',
         message: aborted
@@ -694,123 +796,129 @@ export function App() {
           onPickFolder={() => void handleOpenWorkspace()}
         />
       ) : (
-      <main className="workspace-grid">
-        <div className="left-column">
-          <StagedChanges
-            patches={patches}
-            selectedId={patch?.id ?? null}
-            onSelect={setSelectedId}
-            onApproveAll={handleApproveAll}
-          />
-          <AgentTelemetry
-            timeline={payload.timeline}
-            running={running || (isTauri() && payload.workspace.task.status === 'running')}
-            onOpenTerminal={() => setTerminalOpen(true)}
-          />
-        </div>
-
-        <div className="center-column">
-          <div className="center-tabs" role="tablist">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={centerView === 'chat'}
-              className={centerView === 'chat' ? 'center-tab is-active' : 'center-tab'}
-              onClick={() => setCenterView('chat')}
-            >
-              Prompt
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={centerView === 'review'}
-              className={centerView === 'review' ? 'center-tab is-active' : 'center-tab'}
-              onClick={() => setCenterView('review')}
-            >
-              Revisão
-              <span className="center-tab-count">{patches.length}</span>
-            </button>
+        <main className="workspace-grid">
+          <div className="left-column">
+            <StagedChanges
+              patches={patches}
+              selectedId={patch?.id ?? null}
+              onSelect={setSelectedId}
+              onApproveAll={handleApproveAll}
+            />
+            <AgentTelemetry
+              timeline={payload.timeline}
+              running={running || (isTauri() && payload.workspace.task.status === 'running')}
+              onOpenTerminal={() => setTerminalOpen(true)}
+            />
           </div>
-          {centerView === 'chat' ? (
-            <ChatPanel
-              sessions={sessions}
-              activeSessionId={activeSessionId}
-              session={session}
-              providers={payload.providers}
-              streaming={streaming}
-              busy={Boolean(streaming)}
-              hasWorkspace={Boolean(payload.workspace.root)}
-              onSelectSession={handleSelectSession}
-              onNewSession={handleNewSession}
-              onDeleteSession={handleDeleteSession}
-              onOpenSettings={() => {
-                setSettingsTab(credentials.some((item) => item.configured) ? 'providers' : 'guide');
-                setSettingsOpen(true);
-              }}
-              onSuggestion={(suggestion) => {
-                void sendPrompt(suggestion);
-              }}
-              onAbort={handleCancel}
-            />
-          ) : (
-            <DiffReview
-              patch={patch}
-              selectedIndex={selectedIndex}
-              total={patches.length}
-              viewMode={viewMode}
-              busy={busy}
-              onViewMode={setViewMode}
-              onHunkDecision={handleHunkDecision}
-              onPatchDecision={handlePatchDecision}
-              onApply={handleApply}
-              onRequestEdit={() => {
-                if (patch) {
-                  setCommand(`Ajuste em ${patch.filePath}: `);
-                  setCenterView('chat');
-                }
-              }}
-              onNavigate={(direction) => {
-                if (patch) {
-                  setSelectedId(nextPatchId(patches, patch.id, direction));
-                }
-              }}
-            />
-          )}
-        </div>
 
-        <Inspector
-          patch={patch}
-          stats={stats}
-          workspace={payload.workspace}
-          chain={chain}
-          providers={payload.providers}
-          onOpenSettings={() => {
-            setSettingsTab('providers');
-            setSettingsOpen(true);
-          }}
-        />
-      </main>
+          <div className="center-column">
+            <div className="center-tabs" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={centerView === 'chat'}
+                className={centerView === 'chat' ? 'center-tab is-active' : 'center-tab'}
+                onClick={() => setCenterView('chat')}
+              >
+                Prompt
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={centerView === 'review'}
+                className={centerView === 'review' ? 'center-tab is-active' : 'center-tab'}
+                onClick={() => setCenterView('review')}
+              >
+                Revisão
+                <span className="center-tab-count">{patches.length}</span>
+              </button>
+            </div>
+            {centerView === 'chat' ? (
+              <ChatPanel
+                sessions={sessions}
+                activeSessionId={activeSessionId}
+                session={session}
+                providers={payload.providers}
+                streaming={streaming}
+                busy={Boolean(streaming)}
+                hasWorkspace={Boolean(payload.workspace.root)}
+                onSelectSession={handleSelectSession}
+                onNewSession={handleNewSession}
+                onDeleteSession={handleDeleteSession}
+                onOpenSettings={() => {
+                  setSettingsTab(
+                    credentials.some((item) => item.configured) ? 'providers' : 'guide',
+                  );
+                  setSettingsOpen(true);
+                }}
+                onSuggestion={(suggestion) => {
+                  void sendPrompt(suggestion);
+                }}
+                onAbort={handleCancel}
+              />
+            ) : (
+              <DiffReview
+                patch={patch}
+                selectedIndex={selectedIndex}
+                total={patches.length}
+                viewMode={viewMode}
+                busy={busy}
+                onViewMode={setViewMode}
+                onHunkDecision={handleHunkDecision}
+                onPatchDecision={handlePatchDecision}
+                onApply={handleApply}
+                onRequestEdit={() => {
+                  if (patch) {
+                    setCommand(`Ajuste em ${patch.filePath}: `);
+                    setCenterView('chat');
+                  }
+                }}
+                onNavigate={(direction) => {
+                  if (patch) {
+                    setSelectedId(nextPatchId(patches, patch.id, direction));
+                  }
+                }}
+              />
+            )}
+          </div>
+
+          <Inspector
+            patch={patch}
+            stats={stats}
+            workspace={payload.workspace}
+            chain={chain}
+            providers={payload.providers}
+            onOpenSettings={() => {
+              setSettingsTab('providers');
+              setSettingsOpen(true);
+            }}
+          />
+        </main>
       )}
 
-      {hasWorkspace ? <CommandBar
-        value={command}
-        mode={mode}
-        running={running}
-        busy={busy}
-        sessionId={activeSessionId ?? payload.sessionId}
-        onChange={setCommand}
-        onModeChange={setMode}
-        onSend={handleSendCommand}
-        onCancel={handleCancel}
-      /> : null}
+      {hasWorkspace ? (
+        <CommandBar
+          value={command}
+          mode={mode}
+          running={running}
+          busy={busy}
+          sessionId={activeSessionId ?? payload.sessionId}
+          onChange={setCommand}
+          onModeChange={setMode}
+          onSend={handleSendCommand}
+          onCancel={handleCancel}
+        />
+      ) : null}
 
-      {hasWorkspace ? <StatusBar
-        providerConnected={Boolean(payload.workspace.task.providerId)}
-        branch={payload.workspace.branch}
-        gitStatus={payload.workspace.gitStatus}
-        sessionId={activeSessionId ?? payload.sessionId}
-        storage={storage}
-      /> : null}
+      {hasWorkspace ? (
+        <StatusBar
+          providerConnected={Boolean(payload.workspace.task.providerId)}
+          branch={payload.workspace.branch}
+          gitStatus={payload.workspace.gitStatus}
+          sessionId={activeSessionId ?? payload.sessionId}
+          storage={storage}
+        />
+      ) : null}
 
       <TerminalDrawer
         ref={terminalRef}
@@ -848,9 +956,20 @@ export function App() {
         onSaveCredential={handleSaveCredential}
         onDeleteCredential={handleDeleteCredential}
         onStartAuth={handleStartAuth}
-        onSaveCustomProvider={(input) => void runAction(async () => setPayload(await api.saveCustomProvider(input)))}
-        onDeleteCustomProvider={(providerId) => void runAction(async () => setPayload(await api.deleteCustomProvider(providerId)))}
+        onSaveCustomProvider={(input) =>
+          void runAction(async () => setPayload(await api.saveCustomProvider(input)))
+        }
+        onDeleteCustomProvider={(providerId) =>
+          void runAction(async () => setPayload(await api.deleteCustomProvider(providerId)))
+        }
         bridgeStatus={bridgeStatus}
+        cliConnections={cliConnections}
+        usage={usage}
+        usageRefreshing={usageRefreshing}
+        onRefreshUsage={() => {
+          void refreshConnections();
+          void refreshUsage();
+        }}
       />
 
       {toast ? <div className={`toast toast-${toast.kind} mono`}>{toast.message}</div> : null}

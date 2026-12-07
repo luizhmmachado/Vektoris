@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { SettingsDrawer } from './SettingsDrawer';
+import { SettingsDrawer, type SettingsDrawerProps } from './SettingsDrawer';
 import type { ChainConfig, ProviderPreset } from '../lib/types';
 
 const groq: ProviderPreset = {
@@ -46,6 +46,21 @@ const opencode: ProviderPreset = {
   models: undefined,
 };
 
+const cliWithQuota: ProviderPreset = {
+  ...groq,
+  id: 'github-copilot',
+  displayName: 'GitHub Copilot',
+  kind: 'cli',
+  tier: 3,
+  transport: 'cli',
+  baseUrl: undefined,
+  defaultModel: 'auto',
+  envVars: [],
+  requiresApiKey: true,
+  docsUrl: 'https://docs.github.com/copilot',
+  models: undefined,
+};
+
 const chain: ChainConfig = {
   entries: [
     { providerId: 'groq', enabled: true },
@@ -54,12 +69,19 @@ const chain: ChainConfig = {
   ],
 };
 
-function render(tab: 'guide' | 'credentials' | 'providers', overrides: Partial<ChainConfig> = {}) {
+function render(
+  tab: 'guide' | 'credentials' | 'providers' | 'runtime',
+  overrides: Partial<ChainConfig> = {},
+  extras: {
+    cliConnections?: SettingsDrawerProps['cliConnections'];
+    usage?: SettingsDrawerProps['usage'];
+  } = {},
+) {
   return renderToStaticMarkup(
     <SettingsDrawer
       open
       tab={tab}
-      providers={[groq, cloudflare, opencode]}
+      providers={[groq, cloudflare, opencode, cliWithQuota]}
       freeCloudIds={['groq', 'cloudflare-workers-ai']}
       chain={{ ...chain, ...overrides }}
       credentials={[]}
@@ -72,6 +94,10 @@ function render(tab: 'guide' | 'credentials' | 'providers', overrides: Partial<C
       onStartAuth={vi.fn()}
       onSaveCustomProvider={vi.fn()}
       onDeleteCustomProvider={vi.fn()}
+      cliConnections={extras.cliConnections ?? []}
+      usage={extras.usage ?? []}
+      usageRefreshing={false}
+      onRefreshUsage={vi.fn()}
     />,
   );
 }
@@ -108,5 +134,86 @@ describe('SettingsDrawer guide', () => {
     expect(markup).toContain('Como obter a chave');
     expect(markup).toContain('Account ID (Cloudflare)');
     expect(markup).toContain('Workers AI: Read');
+  });
+});
+
+describe('SettingsDrawer runtime connection state', () => {
+  it('replaces the blind OAuth button with the live login state', () => {
+    const markup = render(
+      'runtime',
+      {},
+      {
+        cliConnections: [
+          { providerId: 'opencode-cli', connected: true, account: 'OpenCode', source: 'cli' },
+        ],
+      },
+    );
+    expect(markup).toContain('Conectado');
+    expect(markup).toContain('Reconectar');
+    expect(markup).toContain('Não conectado');
+  });
+
+  it('offers the OAuth flow again when nothing is stored', () => {
+    const markup = render('runtime');
+    expect(markup).not.toContain('● Conectado');
+    expect(markup).toContain('Start OAuth flow');
+  });
+});
+
+describe('SettingsDrawer quota meters', () => {
+  const usage = [
+    {
+      providerId: 'groq',
+      account: 'team',
+      plan: 'free',
+      remainingPercent: 5,
+      windows: [{ label: 'Mensal', usedPercent: 95, remainingPercent: 5 }],
+      fetchedAt: '2026-12-07T12:00:00Z',
+    },
+    {
+      providerId: 'github-copilot',
+      account: 'OpenCode',
+      plan: 'zen',
+      remainingPercent: 40,
+      windows: [
+        { label: 'Premium requests', usedPercent: 60, remainingPercent: 40 },
+        { label: 'Chat', usedPercent: 10, remainingPercent: 90 },
+      ],
+      fetchedAt: '2026-12-07T12:00:00Z',
+    },
+  ];
+
+  it('shows the remaining percentage per provider in the credentials tab', () => {
+    const markup = render('credentials', {}, { usage });
+    expect(markup).toContain('5% restante · Mensal');
+    // Only providers that publish a quota get a meter; the rest stays unchanged.
+    expect(markup).toContain('Cloudflare Workers AI');
+    expect(markup).toContain('badge-usage-warn');
+  });
+
+  it('always headlines the tightest window and lists the others', () => {
+    const markup = render('credentials', {}, { usage });
+    expect(markup).toContain('40% restante · Premium requests');
+    expect(markup).toContain('Chat: 90% restante');
+  });
+
+  it('surfaces the CLI login in the credentials list', () => {
+    const markup = render(
+      'credentials',
+      {},
+      {
+        usage,
+        cliConnections: [
+          { providerId: 'github-copilot', connected: true, account: 'octocat', source: 'cli' },
+        ],
+      },
+    );
+    expect(markup).toContain('CONECTADO');
+  });
+
+  it('renders no meter when the provider exposes no quota', () => {
+    const markup = render('credentials');
+    expect(markup).not.toContain('restante');
+    expect(markup).not.toContain('usage-meter-fill');
   });
 });

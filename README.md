@@ -227,6 +227,16 @@ pnpm providers:export   # writes apps/desktop/src-tauri/resources/providers.json
 The file is embedded into the Rust binary with `include_str!`, so the shell and the
 orchestrator always expose the same 12 free cloud routes and the same CLI definitions.
 
+Every preset ships a curated `models` list, so the chain tab shows the same clickable
+model options for all providers, not only DeepAI Code. The text field stays available for
+an exact model name outside the catalog, and "Usar padrão do provedor" clears the override.
+
+Chain order is authoritative: the first enabled provider with a credential answers the
+prompt. A provider that fails once stays in the chain for a single immediate retry, so a
+transient 5xx/429 never silently routes the task to OpenRouter or another lower entry; the
+cooldown only starts when the same provider fails again (or when the endpoint itself sends
+a long `Retry-After`).
+
 ### Review UI (`apps/desktop/src`)
 
 The screen follows the Figma desktop frame:

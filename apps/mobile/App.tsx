@@ -18,6 +18,7 @@ import { StatusBar } from 'expo-status-bar';
 import {
   LanWebSocketTransport,
   type WebSocketLike,
+  bridgeWebSocketUrls,
   pairingPayloadSchema,
   type BridgeEvent,
   type PairingPayload,
@@ -36,7 +37,18 @@ import {
 } from 'vektoris-notifications';
 import { chatStyles } from './chatStyles';
 
-const colors = { bg: '#14171c', panel: '#191d24', elevated: '#222831', line: '#343c48', text: '#eceef2', muted: '#a9b0ba', green: '#70c981', accent: '#bacdf8', red: '#e97873', amber: '#d29922' };
+const colors = {
+  bg: '#14171c',
+  panel: '#191d24',
+  elevated: '#222831',
+  line: '#343c48',
+  text: '#eceef2',
+  muted: '#a9b0ba',
+  green: '#70c981',
+  accent: '#bacdf8',
+  red: '#e97873',
+  amber: '#d29922',
+};
 const CameraViewCompat = CameraView as unknown as ComponentType<any>;
 
 function parsePairing(value: string): PairingPayload {
@@ -49,6 +61,7 @@ const STORAGE_KEYS = {
   sessions: 'vektoris.mobile.sessions.v1',
   patches: 'vektoris.mobile.patches.v1',
   notifications: 'vektoris.mobile.notifications.v1',
+  route: 'vektoris.mobile.route.v1',
 } as const;
 
 function parseStored<T>(value: string | null | undefined, fallback: T): T {
@@ -58,6 +71,20 @@ function parseStored<T>(value: string | null | undefined, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+const CONNECT_TIMEOUT_MS = 5_000;
+
+function hostLabel(url: string): string {
+  const match = url.match(/^wss?:\/\/(\[[^\]]+\]|[^/]+)/);
+  return match?.[1] ?? url;
+}
+
+/** Last working route first, then the LAN address, then the tailnet alternates. */
+function orderCandidates(pairing: PairingPayload, preferred: string | null): string[] {
+  const urls = bridgeWebSocketUrls(pairing);
+  if (!preferred || !urls.includes(preferred)) return urls;
+  return [preferred, ...urls.filter((url) => url !== preferred)];
 }
 
 function ChatBubble({ message }: { message: SessionChatMessage }) {
@@ -74,9 +101,7 @@ function ChatBubble({ message }: { message: SessionChatMessage }) {
   const mine = message.role === 'user';
   return (
     <View style={[chatStyles.bubble, mine ? chatStyles.userBubble : chatStyles.assistantBubble]}>
-      <Text style={chatStyles.bubbleMeta}>
-        {mine ? 'você' : message.providerId ?? 'IA'}
-      </Text>
+      <Text style={chatStyles.bubbleMeta}>{mine ? 'você' : (message.providerId ?? 'IA')}</Text>
       <Text style={chatStyles.bubbleText}>{message.content ?? '…'}</Text>
     </View>
   );
@@ -103,8 +128,34 @@ export default function App() {
   const chatRef = useRef<ChatSessionDetail | null>(null);
   const messagesRef = useRef<ScrollView | null>(null);
   chatRef.current = chat;
+  const [activeHost, setActiveHost] = useState<string | null>(null);
+  const pairingRef = useRef<PairingPayload | null>(null);
+  const preferredUrlRef = useRef<string | null>(null);
+  const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconnectAttempt = useRef(0);
+  const manualStop = useRef(false);
+  pairingRef.current = pairing;
 
   const addFeed = (line: string) => setFeed((current) => [line, ...current].slice(0, 40));
+
+  const clearReconnect = () => {
+    if (reconnectTimer.current) {
+      clearTimeout(reconnectTimer.current);
+      reconnectTimer.current = null;
+    }
+  };
+
+  const scheduleReconnect = () => {
+    if (!pairingRef.current || manualStop.current || reconnectTimer.current) return;
+    reconnectAttempt.current += 1;
+    const delay = Math.min(30_000, 2_000 * reconnectAttempt.current);
+    reconnectTimer.current = setTimeout(() => {
+      reconnectTimer.current = null;
+      const target = pairingRef.current;
+      if (!target || manualStop.current) return;
+      void connect(target, { persist: false, silent: true }).catch(() => scheduleReconnect());
+    }, delay);
+  };
 
   const persistNotificationPreference = async (enabled: boolean) => {
     notificationsEnabledRef.current = enabled;
@@ -145,8 +196,8 @@ export default function App() {
       return;
     }
     try {
-      const wsUrl = `ws://${nextPairing.ip}:${nextPairing.port}/ws?sessionToken=${encodeURIComponent(nextPairing.sessionToken)}`;
-      await startNotificationService(wsUrl, nextPairing.workspaceName);
+      const urls = orderCandidates(nextPairing, preferredUrlRef.current);
+      await startNotificationService(urls.join('\n'), nextPairing.workspaceName);
       setAppVisible(AppState.currentState === 'active');
       if (announce) addFeed('Notificações ativas: avisamos quando a IA concluir.');
     } catch (error) {
@@ -169,98 +220,143 @@ export default function App() {
     await startNotificationsFor(pairing, true);
   };
 
+  const handleEvent = (event: BridgeEvent) => {
+    if (event.type === 'server_hello') {
+      setPatches(event.pendingPatches);
+      setSessions(event.sessions);
+      const preferred =
+        chatRef.current && event.sessions.some((item) => item.id === chatRef.current?.id)
+          ? chatRef.current.id
+          : event.sessions[0]?.id;
+      if (preferred) {
+        void transport.current
+          ?.sendCommand({ type: 'request_chat', sessionId: preferred })
+          .catch(() => undefined);
+      }
+    }
+    if (event.type === 'chat_history') {
+      setSessions(event.sessions);
+      setChat(event.session);
+    }
+    if (event.type === 'chat_message') {
+      setSending(false);
+      setChat((current) => {
+        if (!current || current.id !== event.sessionId) return current;
+        if (current.messages.some((message) => message.id === event.message.id)) return current;
+        return {
+          ...current,
+          messages: [...current.messages, event.message],
+          messageCount: current.messageCount + 1,
+          updatedAt: event.message.createdAt,
+          providerId: event.message.providerId ?? current.providerId,
+          model: event.message.model ?? current.model,
+        };
+      });
+      setSessions((current) =>
+        current.map((item) =>
+          item.id === event.sessionId
+            ? { ...item, messageCount: item.messageCount + 1, updatedAt: event.message.createdAt }
+            : item,
+        ),
+      );
+    }
+    if (event.type === 'patches_updated') setPatches(event.patches);
+    if (event.type === 'patch_updated') {
+      setSelectedPatch(event.patch);
+      setPatches((current) =>
+        current.some((patch) => patch.id === event.patch.id)
+          ? current.map((patch) =>
+              patch.id === event.patch.id ? { ...patch, status: event.patch.status } : patch,
+            )
+          : [...current, event.patch],
+      );
+    }
+    if (event.type === 'timeline_append') addFeed(event.entry.message);
+    if (event.type === 'agent_status') addFeed(`${event.status}: ${event.detail ?? ''}`);
+    if (event.type === 'error') {
+      setSending(false);
+      addFeed(`Erro: ${event.error.message}`);
+      setConnectionError(event.error.message);
+    }
+  };
+
+  /**
+   * Connects to the first reachable candidate: the last working route, the LAN
+   * address, then any tailnet/tunnel host carried by the pairing payload. This
+   * is what lets the same phone work at home and away without re-pairing.
+   */
   const connect = async (
     nextPairing: PairingPayload,
     options: { persist?: boolean; silent?: boolean } = {},
   ) => {
+    if (!options.silent) reconnectAttempt.current = 0;
+    manualStop.current = false;
+    clearReconnect();
     setConnectionError(null);
-    await transport.current?.disconnect();
-    const next = new LanWebSocketTransport(
-      `ws://${nextPairing.ip}:${nextPairing.port}/ws?sessionToken=${encodeURIComponent(nextPairing.sessionToken)}`,
-      (url) => new WebSocket(url) as unknown as WebSocketLike,
-    );
-    transport.current = next;
-    next.onConnectionChange((value) => {
-      setConnected(value);
-      if (!value && options.silent !== true) {
-        setConnectionError('Conexão com o desktop encerrada. O histórico salvo continua disponível.');
-      }
-    });
-    next.onEvent((event: BridgeEvent) => {
-      if (event.type === 'server_hello') {
-        setPatches(event.pendingPatches);
-        setSessions(event.sessions);
-        const preferred = chatRef.current && event.sessions.some((item) => item.id === chatRef.current?.id)
-          ? chatRef.current.id
-          : event.sessions[0]?.id;
-        if (preferred) {
-          void transport.current?.sendCommand({ type: 'request_chat', sessionId: preferred }).catch(() => undefined);
+    const previous = transport.current;
+    transport.current = null;
+    setConnected(false);
+    await previous?.disconnect();
+    const candidates = orderCandidates(nextPairing, preferredUrlRef.current);
+    let lastError: unknown = null;
+    for (const url of candidates) {
+      const attempt = new LanWebSocketTransport(
+        url,
+        (target) => new WebSocket(target) as unknown as WebSocketLike,
+        CONNECT_TIMEOUT_MS,
+      );
+      let opened = false;
+      attempt.onConnectionChange((value) => {
+        if (transport.current !== attempt) return;
+        setConnected(value);
+        if (value) {
+          opened = true;
+          reconnectAttempt.current = 0;
+          return;
         }
+        if (opened && !manualStop.current) {
+          setConnectionError('Conexão com o desktop encerrada. Tentando reconectar…');
+          scheduleReconnect();
+        }
+      });
+      attempt.onEvent(handleEvent);
+      transport.current = attempt;
+      try {
+        await attempt.connect();
+      } catch (error) {
+        lastError = error;
+        if (transport.current === attempt) transport.current = null;
+        await attempt.disconnect();
+        continue;
       }
-      if (event.type === 'chat_history') {
-        setSessions(event.sessions);
-        setChat(event.session);
-      }
-      if (event.type === 'chat_message') {
-        setSending(false);
-        setChat((current) => {
-          if (!current || current.id !== event.sessionId) return current;
-          if (current.messages.some((message) => message.id === event.message.id)) return current;
-          return {
-            ...current,
-            messages: [...current.messages, event.message],
-            messageCount: current.messageCount + 1,
-            updatedAt: event.message.createdAt,
-            providerId: event.message.providerId ?? current.providerId,
-            model: event.message.model ?? current.model,
-          };
-        });
-        setSessions((current) =>
-          current.map((item) =>
-            item.id === event.sessionId
-              ? { ...item, messageCount: item.messageCount + 1, updatedAt: event.message.createdAt }
-              : item,
-          ),
+      preferredUrlRef.current = url;
+      setActiveHost(hostLabel(url));
+      setPairing(nextPairing);
+      setScanning(false);
+      setConnectionError(null);
+      if (options.persist !== false) {
+        await AsyncStorage.setItem(STORAGE_KEYS.pairing, JSON.stringify(nextPairing)).catch(
+          () => undefined,
         );
       }
-      if (event.type === 'patches_updated') setPatches(event.patches);
-      if (event.type === 'patch_updated') {
-        setSelectedPatch(event.patch);
-        setPatches((current) => current.some((patch) => patch.id === event.patch.id)
-          ? current.map((patch) => patch.id === event.patch.id ? { ...patch, status: event.patch.status } : patch)
-          : [...current, event.patch]);
+      await AsyncStorage.setItem(STORAGE_KEYS.route, url).catch(() => undefined);
+      if (notificationsEnabledRef.current) {
+        void startNotificationsFor(nextPairing);
+      } else {
+        void stopNotificationService();
       }
-      if (event.type === 'timeline_append') addFeed(event.entry.message);
-      if (event.type === 'agent_status') addFeed(`${event.status}: ${event.detail ?? ''}`);
-      if (event.type === 'error') {
-        setSending(false);
-        addFeed(`Erro: ${event.error.message}`);
-        setConnectionError(event.error.message);
-      }
-    });
-    try {
-      await next.connect();
-    } catch (error) {
-      setPairing(nextPairing);
-      setConnectionError(
-        error instanceof Error
-          ? `Não foi possível conectar: ${error.message}`
-          : 'Não foi possível conectar ao desktop.',
-      );
-      throw error;
+      addFeed(`Conectado a ${nextPairing.workspaceName} · ${hostLabel(url)}`);
+      return;
     }
+    transport.current = null;
+    setActiveHost(null);
     setPairing(nextPairing);
-    setScanning(false);
-    setConnectionError(null);
-    if (options.persist !== false) {
-      await AsyncStorage.setItem(STORAGE_KEYS.pairing, JSON.stringify(nextPairing)).catch(() => undefined);
-    }
-    if (notificationsEnabledRef.current) {
-      void startNotificationsFor(nextPairing);
-    } else {
-      void stopNotificationService();
-    }
-    addFeed(`Conectado a ${nextPairing.workspaceName}`);
+    const message =
+      lastError instanceof Error
+        ? `Não foi possível conectar: ${lastError.message}`
+        : 'Não foi possível conectar ao desktop.';
+    setConnectionError(message);
+    throw lastError instanceof Error ? lastError : new Error(message);
   };
 
   const handlePairing = () => {
@@ -278,6 +374,10 @@ export default function App() {
   };
 
   const forgetDesktop = () => {
+    manualStop.current = true;
+    clearReconnect();
+    preferredUrlRef.current = null;
+    setActiveHost(null);
     void transport.current?.disconnect();
     void stopNotificationService();
     setPairing(null);
@@ -296,7 +396,10 @@ export default function App() {
     setScanning(true);
   };
 
-  const currentPatches = useMemo(() => patches.filter((patch) => patch.status === 'pending'), [patches]);
+  const currentPatches = useMemo(
+    () => patches.filter((patch) => patch.status === 'pending'),
+    [patches],
+  );
   const awaitingReply = chat?.messages[chat.messages.length - 1]?.role === 'user';
   const canSend = connected && !sending && !awaitingReply;
 
@@ -333,6 +436,7 @@ export default function App() {
       setSessions(parseStored<ChatSessionSummary[]>(stored[STORAGE_KEYS.sessions], []));
       setChat(parseStored<ChatSessionDetail | null>(stored[STORAGE_KEYS.chat], null));
       setPatches(parseStored<PatchSummary[]>(stored[STORAGE_KEYS.patches], []));
+      preferredUrlRef.current = stored[STORAGE_KEYS.route] ?? null;
       const rawPairing = stored[STORAGE_KEYS.pairing];
       if (rawPairing) {
         try {
@@ -362,7 +466,9 @@ export default function App() {
 
   useEffect(() => {
     if (restoring) return;
-    void AsyncStorage.setItem(STORAGE_KEYS.sessions, JSON.stringify(sessions)).catch(() => undefined);
+    void AsyncStorage.setItem(STORAGE_KEYS.sessions, JSON.stringify(sessions)).catch(
+      () => undefined,
+    );
   }, [sessions, restoring]);
 
   useEffect(() => {
@@ -380,7 +486,14 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [chat?.messages.length]);
 
-  useEffect(() => () => { void transport.current?.disconnect(); }, []);
+  useEffect(
+    () => () => {
+      manualStop.current = true;
+      clearReconnect();
+      void transport.current?.disconnect();
+    },
+    [],
+  );
 
   if (scanning) {
     return (
@@ -399,7 +512,9 @@ export default function App() {
         />
         <View style={styles.cameraHint}>
           <Text style={styles.title}>Escanear QR do desktop</Text>
-          <Text style={styles.muted}>Aponte para o código exibido em Vektoris → Gerenciar IAs → Runtime.</Text>
+          <Text style={styles.muted}>
+            Aponte para o código exibido em Vektoris → Gerenciar IAs → Runtime.
+          </Text>
           <Pressable style={styles.secondary} onPress={() => setScanning(false)}>
             <Text style={styles.text}>Cancelar</Text>
           </Pressable>
@@ -418,12 +533,19 @@ export default function App() {
             <Text style={styles.brandMarkText}>V</Text>
           </View>
           <View>
-          <Text style={styles.kicker}>VEKTORIS / CELULAR</Text>
-          <Text style={styles.title}>{pairing?.workspaceName ?? 'Pareamento local'}</Text>
+            <Text style={styles.kicker}>VEKTORIS / CELULAR</Text>
+            <Text style={styles.title}>{pairing?.workspaceName ?? 'Pareamento local'}</Text>
           </View>
         </View>
         <View style={[styles.dot, connected ? styles.online : styles.offline]} />
       </View>
+      {pairing ? (
+        <Text style={styles.routeHint}>
+          {connected
+            ? `conectado via ${activeHost ?? '…'}`
+            : 'procurando o desktop na rede local e na tailnet…'}
+        </Text>
+      ) : null}
       {pairing ? (
         <Pressable
           accessibilityRole="button"
@@ -456,7 +578,7 @@ export default function App() {
           <Text style={styles.section}>Sem conexão com o desktop</Text>
           <Text style={styles.muted}>
             {connectionError ??
-              'O desktop está fechado ou em outra rede. O histórico salvo continua disponível abaixo.'}
+              'O desktop está fechado ou fora de alcance. Reconectando sozinho: o histórico salvo continua disponível abaixo.'}
           </Text>
           <Pressable style={styles.primary} onPress={reconnect}>
             <Text style={styles.buttonText}>Reconectar</Text>
@@ -472,7 +594,9 @@ export default function App() {
       {!connected && !pairing && !restoring ? (
         <View style={styles.card}>
           <Text style={styles.section}>Conectar ao desktop</Text>
-          <Text style={styles.muted}>Escaneie o QR em Gerenciar IAs → Runtime ou cole o payload JSON.</Text>
+          <Text style={styles.muted}>
+            Escaneie o QR em Gerenciar IAs → Runtime ou cole o payload JSON.
+          </Text>
           {connectionError ? <Text style={styles.offlineText}>{connectionError}</Text> : null}
           <Pressable style={styles.primary} onPress={() => void scan()}>
             <Text style={styles.buttonText}>Escanear QR code</Text>
@@ -522,7 +646,10 @@ export default function App() {
                         ?.sendCommand({ type: 'request_chat', sessionId: item.id })
                         .catch(() => undefined);
                     }}
-                    style={[chatStyles.sessionChip, chat?.id === item.id && chatStyles.sessionChipActive]}
+                    style={[
+                      chatStyles.sessionChip,
+                      chat?.id === item.id && chatStyles.sessionChipActive,
+                    ]}
                   >
                     <Text
                       numberOfLines={1}
@@ -547,8 +674,8 @@ export default function App() {
                 chat.messages.map((message) => <ChatBubble key={message.id} message={message} />)
               ) : (
                 <Text style={styles.muted}>
-                  Envie um prompt. O histórico fica salvo no desktop e continua disponível quando outra
-                  IA assumir.
+                  Envie um prompt. O histórico fica salvo no desktop e continua disponível quando
+                  outra IA assumir.
                 </Text>
               )}
             </ScrollView>
@@ -559,7 +686,11 @@ export default function App() {
               <TextInput
                 value={prompt}
                 onChangeText={setPrompt}
-                placeholder={connected ? 'Pergunte para a cadeia de IAs' : 'Offline — histórico somente leitura'}
+                placeholder={
+                  connected
+                    ? 'Pergunte para a cadeia de IAs'
+                    : 'Offline — histórico somente leitura'
+                }
                 placeholderTextColor={colors.muted}
                 editable={connected}
                 style={[styles.input, styles.promptInput]}
@@ -592,14 +723,20 @@ export default function App() {
               >
                 <View style={styles.patchCopy}>
                   <Text style={styles.text}>{item.filePath}</Text>
-                  <Text style={styles.muted}>+{item.additions} / -{item.deletions} · {item.generatedByModel}</Text>
+                  <Text style={styles.muted}>
+                    +{item.additions} / -{item.deletions} · {item.generatedByModel}
+                  </Text>
                 </View>
                 <View style={styles.patchActions}>
                   <Pressable
                     disabled={!connected}
                     onPress={() =>
                       void transport.current
-                        ?.sendCommand({ type: 'deny_patch', patchId: item.id, reason: 'Denied from companion' })
+                        ?.sendCommand({
+                          type: 'deny_patch',
+                          patchId: item.id,
+                          reason: 'Denied from companion',
+                        })
                         .catch(() => undefined)
                     }
                   >
@@ -623,28 +760,177 @@ export default function App() {
             <View style={styles.card}>
               <View style={styles.patchHeader}>
                 <Text style={styles.section}>{selectedPatch.filePath}</Text>
-                <Pressable onPress={() => setSelectedPatch(null)}><Text style={styles.muted}>Fechar</Text></Pressable>
+                <Pressable onPress={() => setSelectedPatch(null)}>
+                  <Text style={styles.muted}>Fechar</Text>
+                </Pressable>
               </View>
               <Text style={styles.muted}>Gerado por {selectedPatch.generatedByModel}</Text>
               <ScrollView horizontal style={styles.diff}>
-                <Text style={styles.diffText}>{selectedPatch.unifiedDiff.split('\n').map((line, index) => <Text key={index} style={line.startsWith('+') ? styles.addition : line.startsWith('-') ? styles.deletion : undefined}>{highlightCodeLine(line).map((token, tokenIndex) => <Text key={tokenIndex} style={styles[`syntax${token.kind}` as keyof typeof styles] as object}>{token.text}</Text>)}{`\n`}</Text>)}</Text>
+                <Text style={styles.diffText}>
+                  {selectedPatch.unifiedDiff.split('\n').map((line, index) => (
+                    <Text
+                      key={index}
+                      style={
+                        line.startsWith('+')
+                          ? styles.addition
+                          : line.startsWith('-')
+                            ? styles.deletion
+                            : undefined
+                      }
+                    >
+                      {highlightCodeLine(line).map((token, tokenIndex) => (
+                        <Text
+                          key={tokenIndex}
+                          style={styles[`syntax${token.kind}` as keyof typeof styles] as object}
+                        >
+                          {token.text}
+                        </Text>
+                      ))}
+                      {`\n`}
+                    </Text>
+                  ))}
+                </Text>
               </ScrollView>
             </View>
           ) : null}
           <Text style={styles.sectionLabel}>ATIVIDADE</Text>
-          <FlatList data={feed} keyExtractor={(_, index) => `${index}`} renderItem={({ item }) => <Text style={styles.feed}>{item}</Text>} />
+          <FlatList
+            data={feed}
+            keyExtractor={(_, index) => `${index}`}
+            renderItem={({ item }) => <Text style={styles.feed}>{item}</Text>}
+          />
         </>
       ) : null}
     </View>
   );
 }
 
-const styles = StyleSheet.create({ screen: { flex: 1, backgroundColor: colors.bg, padding: 20, paddingTop: 54 },
+const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: colors.bg, padding: 20, paddingTop: 54 },
   brandRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  brandMark: { width: 38, height: 38, borderRadius: 8, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
-  brandMarkText: { color: '#18243a', fontSize: 21, fontWeight: '700' }, camera: { flex: 1, backgroundColor: colors.bg }, cameraHint: { position: 'absolute', bottom: 48, left: 20, right: 20, padding: 20, borderRadius: 16, backgroundColor: '#111318ee' }, header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }, kicker: { color: colors.muted, fontSize: 9, letterSpacing: 1.1 }, title: { color: colors.text, fontSize: 23, fontWeight: '600', marginTop: 3, letterSpacing: -0.4 }, section: { color: colors.text, fontSize: 16, fontWeight: '600', marginBottom: 8 }, sectionLabel: { color: colors.muted, fontSize: 9, letterSpacing: 1.1, marginTop: 22, marginBottom: 10 }, muted: { color: colors.muted, lineHeight: 20 }, offlineText: { color: colors.amber, lineHeight: 20, marginTop: 8 }, text: { color: colors.text }, card: { backgroundColor: colors.panel, borderColor: colors.line, borderWidth: 1, borderRadius: 10, padding: 16, marginBottom: 14 }, primary: { backgroundColor: colors.accent, padding: 13, borderRadius: 8, alignItems: 'center', marginTop: 16 }, primarySmall: { backgroundColor: colors.accent, paddingHorizontal: 14, borderRadius: 8, justifyContent: 'center' }, buttonText: { color: '#18243a', fontWeight: '600' }, secondary: { borderColor: colors.line, borderWidth: 1, padding: 13, borderRadius: 8, alignItems: 'center', marginTop: 10 }, input: { backgroundColor: '#111315', color: colors.text, borderColor: colors.line, borderWidth: 1, borderRadius: 8, padding: 12, marginTop: 12, minHeight: 48 }, promptRow: { flexDirection: 'row', gap: 8 }, promptInput: { flex: 1, marginTop: 0 }, dot: { width: 10, height: 10, borderRadius: 10 }, online: { backgroundColor: colors.green }, offline: { backgroundColor: colors.red }, patch: { backgroundColor: colors.panel, borderBottomColor: colors.line, borderBottomWidth: 1, paddingVertical: 14, flexDirection: 'row', justifyContent: 'space-between', gap: 12 }, patchCopy: { flex: 1 }, patchHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }, diff: { maxHeight: 260, backgroundColor: '#0f1114', marginTop: 12, padding: 10 }, diffText: { color: colors.text, fontFamily: 'monospace', fontSize: 11 }, syntaxkeyword: { color: '#bacdf8' }, syntaxstring: { color: '#c6e7ce' }, syntaxnumber: { color: '#ebc589' }, syntaxcomment: { color: '#7d8590' }, syntaxpunctuation: { color: '#a9b0ba' }, syntaxplain: { color: colors.text }, addition: { color: '#70c981' }, deletion: { color: '#e97873' }, patchActions: { flexDirection: 'row', alignItems: 'center', gap: 14 }, approve: { color: colors.green, fontWeight: '600' }, deny: { color: colors.red, fontWeight: '600' }, feed: { color: colors.muted, paddingVertical: 5 },
-  notificationRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 14, paddingHorizontal: 2 },
+  brandMark: {
+    width: 38,
+    height: 38,
+    borderRadius: 8,
+    backgroundColor: colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  brandMarkText: { color: '#18243a', fontSize: 21, fontWeight: '700' },
+  camera: { flex: 1, backgroundColor: colors.bg },
+  cameraHint: {
+    position: 'absolute',
+    bottom: 48,
+    left: 20,
+    right: 20,
+    padding: 20,
+    borderRadius: 16,
+    backgroundColor: '#111318ee',
+  },
+  header: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 20,
+  },
+  kicker: { color: colors.muted, fontSize: 9, letterSpacing: 1.1 },
+  title: { color: colors.text, fontSize: 23, fontWeight: '600', marginTop: 3, letterSpacing: -0.4 },
+  section: { color: colors.text, fontSize: 16, fontWeight: '600', marginBottom: 8 },
+  sectionLabel: {
+    color: colors.muted,
+    fontSize: 9,
+    letterSpacing: 1.1,
+    marginTop: 22,
+    marginBottom: 10,
+  },
+  muted: { color: colors.muted, lineHeight: 20 },
+  offlineText: { color: colors.amber, lineHeight: 20, marginTop: 8 },
+  text: { color: colors.text },
+  card: {
+    backgroundColor: colors.panel,
+    borderColor: colors.line,
+    borderWidth: 1,
+    borderRadius: 10,
+    padding: 16,
+    marginBottom: 14,
+  },
+  primary: {
+    backgroundColor: colors.accent,
+    padding: 13,
+    borderRadius: 8,
+    alignItems: 'center',
+    marginTop: 16,
+  },
+  primarySmall: {
+    backgroundColor: colors.accent,
+    paddingHorizontal: 14,
+    borderRadius: 8,
+    justifyContent: 'center',
+  },
+  buttonText: { color: '#18243a', fontWeight: '600' },
+  secondary: {
+    borderColor: colors.line,
+    borderWidth: 1,
+    padding: 13,
+    borderRadius: 8,
+    alignItems: 'center',
+    marginTop: 10,
+  },
+  input: {
+    backgroundColor: '#111315',
+    color: colors.text,
+    borderColor: colors.line,
+    borderWidth: 1,
+    borderRadius: 8,
+    padding: 12,
+    marginTop: 12,
+    minHeight: 48,
+  },
+  promptRow: { flexDirection: 'row', gap: 8 },
+  promptInput: { flex: 1, marginTop: 0 },
+  dot: { width: 10, height: 10, borderRadius: 10 },
+  online: { backgroundColor: colors.green },
+  offline: { backgroundColor: colors.red },
+  patch: {
+    backgroundColor: colors.panel,
+    borderBottomColor: colors.line,
+    borderBottomWidth: 1,
+    paddingVertical: 14,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  patchCopy: { flex: 1 },
+  patchHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  diff: { maxHeight: 260, backgroundColor: '#0f1114', marginTop: 12, padding: 10 },
+  diffText: { color: colors.text, fontFamily: 'monospace', fontSize: 11 },
+  syntaxkeyword: { color: '#bacdf8' },
+  syntaxstring: { color: '#c6e7ce' },
+  syntaxnumber: { color: '#ebc589' },
+  syntaxcomment: { color: '#7d8590' },
+  syntaxpunctuation: { color: '#a9b0ba' },
+  syntaxplain: { color: colors.text },
+  addition: { color: '#70c981' },
+  deletion: { color: '#e97873' },
+  patchActions: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  approve: { color: colors.green, fontWeight: '600' },
+  deny: { color: colors.red, fontWeight: '600' },
+  feed: { color: colors.muted, paddingVertical: 5 },
+  notificationRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 14,
+    paddingHorizontal: 2,
+  },
   notificationDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: colors.muted },
   notificationDotOn: { backgroundColor: colors.green },
   notificationText: { color: colors.muted, fontSize: 11, flex: 1 },
+  routeHint: {
+    color: colors.muted,
+    fontSize: 10,
+    letterSpacing: 0.4,
+    marginTop: -10,
+    marginBottom: 12,
+  },
 });

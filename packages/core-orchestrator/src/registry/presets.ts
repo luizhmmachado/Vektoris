@@ -73,6 +73,7 @@ export const TIER_1_PRESETS: readonly ProviderPreset[] = [
         'Zero-cost models plus auto-router. Free models are discovered from /models where pricing.prompt is "0".',
       requiresCard: false,
     },
+    models: ['openrouter/free'],
     docsUrl: 'https://openrouter.ai/docs',
     extraHeaders: {
       'HTTP-Referer': 'https://vektoris.local',
@@ -95,6 +96,7 @@ export const TIER_1_PRESETS: readonly ProviderPreset[] = [
       notes: 'Free prototyping tier authenticated with a GitHub PAT that has models:read.',
       requiresCard: false,
     },
+    models: ['gpt-4o-mini', 'gpt-4o', 'o4-mini', 'Llama-3.3-70B-Instruct', 'DeepSeek-V3-0324'],
     docsUrl: 'https://docs.github.com/en/github-models',
   },
   {
@@ -113,6 +115,12 @@ export const TIER_1_PRESETS: readonly ProviderPreset[] = [
       notes: 'Free monthly serverless inference credits across open coding models.',
       requiresCard: false,
     },
+    models: [
+      'Qwen/Qwen2.5-Coder-32B-Instruct',
+      'Qwen/Qwen3-32B',
+      'meta-llama/Llama-3.3-70B-Instruct',
+      'deepseek-ai/DeepSeek-V3',
+    ],
     docsUrl: 'https://huggingface.co/docs/inference-providers',
   },
 ];
@@ -171,6 +179,7 @@ export const TIER_2_PRESETS: readonly ProviderPreset[] = [
       notes: 'Generous free tier (up to 1,500 requests/day, large context) without a credit card.',
       requiresCard: false,
     },
+    models: ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.5-pro'],
     docsUrl: 'https://ai.google.dev/gemini-api/docs/openai',
   },
   {
@@ -189,6 +198,7 @@ export const TIER_2_PRESETS: readonly ProviderPreset[] = [
       notes: 'Ultra-fast LPU inference with a free daily token allowance.',
       requiresCard: false,
     },
+    models: ['gpt-oss-120b', 'qwen-3-32b', 'llama-3.3-70b'],
     docsUrl: 'https://inference-docs.cerebras.ai',
   },
   {
@@ -207,6 +217,13 @@ export const TIER_2_PRESETS: readonly ProviderPreset[] = [
       notes: 'Free LPU tier with per-minute and per-day request limits.',
       requiresCard: false,
     },
+    models: [
+      'llama-3.3-70b-versatile',
+      'llama-3.1-8b-instant',
+      'openai/gpt-oss-120b',
+      'qwen/qwen3-32b',
+      'moonshotai/kimi-k2-instruct',
+    ],
     docsUrl: 'https://console.groq.com/docs',
   },
   {
@@ -225,6 +242,12 @@ export const TIER_2_PRESETS: readonly ProviderPreset[] = [
       notes: 'Free NVIDIA Developer Program hosted endpoints for Nemotron, Qwen and Llama.',
       requiresCard: false,
     },
+    models: [
+      'meta/llama-3.3-70b-instruct',
+      'nvidia/llama-3.1-nemotron-ultra-253b-v1',
+      'qwen/qwen2.5-coder-32b-instruct',
+      'deepseek-ai/deepseek-r1',
+    ],
     docsUrl: 'https://docs.nvidia.com/nim',
   },
   {
@@ -243,6 +266,7 @@ export const TIER_2_PRESETS: readonly ProviderPreset[] = [
       notes: 'Free experiment tier for Codestral, Devstral and Mistral small models.',
       requiresCard: false,
     },
+    models: ['codestral-latest', 'devstral-small-latest', 'mistral-small-latest'],
     docsUrl: 'https://docs.mistral.ai',
   },
   {
@@ -262,6 +286,12 @@ export const TIER_2_PRESETS: readonly ProviderPreset[] = [
       notes: 'Free daily allowance of 10,000 Neurons on edge-hosted open models.',
       requiresCard: false,
     },
+    models: [
+      '@cf/qwen/qwen2.5-coder-32b-instruct',
+      '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+      '@cf/mistralai/mistral-small-3.1-24b-instruct',
+      '@cf/openai/gpt-oss-120b',
+    ],
     docsUrl: 'https://developers.cloudflare.com/workers-ai',
   },
   {
@@ -280,6 +310,7 @@ export const TIER_2_PRESETS: readonly ProviderPreset[] = [
       notes: 'Free trial tier (rate-limited, monthly call cap) via the compatibility API.',
       requiresCard: false,
     },
+    models: ['command-a-03-2025', 'command-r-plus-08-2024', 'command-r7b-12-2024'],
     docsUrl: 'https://docs.cohere.com/docs/compatibility-api',
   },
   {
@@ -298,6 +329,7 @@ export const TIER_2_PRESETS: readonly ProviderPreset[] = [
       notes: 'Low-cost API with periodic free-credit promotions; not always zero-cost.',
       requiresCard: false,
     },
+    models: ['deepseek-chat', 'deepseek-reasoner'],
     docsUrl: 'https://api-docs.deepseek.com',
   },
 ];
@@ -323,6 +355,7 @@ export const FREE_CREDIT_PRESETS: readonly ProviderPreset[] = [
       notes: 'Signup free-credit pool; availability varies by account.',
       requiresCard: false,
     },
+    models: ['Meta-Llama-3.3-70B-Instruct', 'DeepSeek-R1', 'Qwen2.5-72B-Instruct'],
     docsUrl: 'https://docs.sambanova.ai',
   },
   {
@@ -341,6 +374,11 @@ export const FREE_CREDIT_PRESETS: readonly ProviderPreset[] = [
       notes: 'Signup free-credit pool; paid afterwards.',
       requiresCard: false,
     },
+    models: [
+      'Qwen/Qwen2.5-Coder-32B-Instruct-Turbo',
+      'meta-llama/Llama-3.3-70B-Instruct-Turbo',
+      'deepseek-ai/DeepSeek-V3',
+    ],
     docsUrl: 'https://docs.together.ai',
   },
 ];
@@ -442,6 +480,7 @@ export const PAID_PRESETS: readonly ProviderPreset[] = [
       notes: 'Paid API. Used as an explicit fallback when free tiers are exhausted.',
       requiresCard: true,
     },
+    models: ['gpt-4o-mini', 'gpt-4o', 'o4-mini', 'gpt-4.1'],
     docsUrl: 'https://platform.openai.com/docs',
   },
   {

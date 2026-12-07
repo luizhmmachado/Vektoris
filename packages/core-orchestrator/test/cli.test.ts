@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   CodexCliAdapter,
+  CopilotCliAdapter,
   FallbackChain,
   ManualClock,
   OpenCodeCliAdapter,
@@ -171,6 +172,98 @@ describe('OpenCode CLI adapter', () => {
   });
 });
 
+describe('Copilot CLI adapter', () => {
+  const finalAnswer = {
+    type: 'assistant.message',
+    data: { phase: 'final_answer', content: 'Fixed the redirect.', outputTokens: 5 },
+  };
+
+  it('builds run/login specs and parses the JSONL transcript', async () => {
+    const stdout = ndjson([
+      { type: 'session.start', data: { sessionId: 's-1' } },
+      { type: 'assistant.message', data: { phase: 'tool_plan', content: '', outputTokens: 12 } },
+      {
+        type: 'tool.execution_start',
+        data: { toolCallId: 'call_1', toolName: 'view', arguments: { path: 'src/app.tsx' } },
+      },
+      { type: 'assistant.message_delta', data: { deltaContent: 'Checked ' } },
+      finalAnswer,
+      { type: 'result', exitCode: 0, usage: { premiumRequests: 1 } },
+    ]);
+    const runner = new FakeCliRunner(() => ({ exitCode: 0, stdout, stderr: '' }));
+    const adapter = new CopilotCliAdapter({ runner, cwd: '/shadow/workspace' });
+
+    const result = await adapter.complete({
+      messages: [{ role: 'user', content: 'Fix the redirect' }],
+      model: 'gpt-5.3-codex',
+    });
+
+    expect(result).toMatchObject({
+      providerId: 'copilot-cli',
+      model: 'gpt-5.3-codex',
+      content: 'Fixed the redirect.',
+      finishReason: 'stop',
+    });
+    // Copilot does not report prompt tokens; the message output count is the usable signal.
+    expect(result.usage).toEqual({ promptTokens: 0, completionTokens: 5, totalTokens: 5 });
+    expect(result.toolCalls).toEqual([
+      { id: 'call_1', name: 'view', arguments: '{"path":"src/app.tsx"}' },
+    ]);
+
+    const spec = runner.calls[0]!.spec;
+    expect(spec.command).toBe('copilot');
+    expect(spec.cwd).toBe('/shadow/workspace');
+    expect(spec.args.slice(0, 2)).toEqual(['-p', expect.stringContaining('Fix the redirect')]);
+    // Approvals cannot be answered from a non-interactive run.
+    expect(spec.args).toEqual(expect.arrayContaining(['--silent', '--allow-all-tools']));
+    // Verified against Copilot CLI 1.0.122: no human can answer the clarifying questions.
+    expect(spec.args).toContain('--no-ask-user');
+    expect(spec.args.slice(-2)).toEqual(['--model', 'gpt-5.3-codex']);
+    expect(adapter.buildLoginSpec().args).toEqual(['login', '--device-code']);
+  });
+
+  it('omits --model so Copilot routes to the model the seat covers', () => {
+    const runner = new FakeCliRunner(() => ({ exitCode: 0, stdout: '', stderr: '' }));
+    const adapter = new CopilotCliAdapter({ runner });
+    adapter.buildRunSpec({ messages: [{ role: 'user', content: 'hi' }] });
+    expect(runner.calls).toHaveLength(0);
+    const spec = adapter.buildRunSpec({ messages: [{ role: 'user', content: 'hi' }] });
+    expect(spec.args).not.toContain('--model');
+  });
+
+  it('classifies a missing seat as authentication so the chain moves on', async () => {
+    const runner = new FakeCliRunner(() => ({
+      exitCode: 1,
+      stdout: '',
+      stderr: 'error: GitHub Copilot is not enabled for this account',
+    }));
+    const adapter = new CopilotCliAdapter({ runner });
+    await expect(
+      adapter.complete({ messages: [{ role: 'user', content: 'hi' }] }),
+    ).rejects.toMatchObject({ kind: 'authentication', providerId: 'copilot-cli' });
+  });
+
+  it('reports premium-request exhaustion as quota exhaustion', async () => {
+    const runner = new FakeCliRunner(() => ({
+      exitCode: 1,
+      stdout: '',
+      stderr: 'You have exceeded your premium request allowance. Try again in 30 minutes.',
+    }));
+    const adapter = new CopilotCliAdapter({ runner });
+    await expect(
+      adapter.complete({ messages: [{ role: 'user', content: 'hi' }] }),
+    ).rejects.toMatchObject({ kind: 'quota_exhausted', retryAfterMs: 30 * 60 * 1000 });
+  });
+
+  it('ignores progress records and plain-text banners', () => {
+    const adapter = new CopilotCliAdapter({
+      runner: new FakeCliRunner(() => ({ exitCode: 0, stdout: '', stderr: '' })),
+    });
+    expect(adapter.parseEventLine('{"type":"session.start","data":{}}')).toBeNull();
+    expect(adapter.parseEventLine('plain output')).toEqual({ type: 'text', text: 'plain output' });
+    expect(adapter.parseEventLine('{"type":"result","exitCode":0}')).toBeNull();
+  });
+});
 describe('CLI failover integration', () => {
   it('hands a quota-limited Codex run to the next cloud provider', async () => {
     const clock = new ManualClock();
@@ -207,6 +300,7 @@ describe('CLI failover integration', () => {
     const runner = new FakeCliRunner(() => ({ exitCode: 0, stdout: '', stderr: '' }));
     expect(createCliAdapter('opencode-cli', { runner }).id).toBe('opencode-cli');
     expect(createCliAdapter('codex-cli', { runner }).id).toBe('codex-cli');
+    expect(createCliAdapter('copilot-cli', { runner }).id).toBe('copilot-cli');
     expect(() => createCliAdapter('nope', { runner })).toThrow(/Unknown CLI provider/);
   });
 });

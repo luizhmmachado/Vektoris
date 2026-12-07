@@ -44,7 +44,9 @@ describe('curated provider presets', () => {
   it('includes CLI, local, paid and free-credit presets with unique ids', () => {
     const ids = ALL_PRESETS.map((preset) => preset.id);
     expect(new Set(ids).size).toBe(ids.length);
-    expect(ids).toEqual(expect.arrayContaining(['opencode-cli', 'codex-cli', 'ollama', 'openai']));
+    expect(ids).toEqual(
+      expect.arrayContaining(['opencode-cli', 'codex-cli', 'copilot-cli', 'ollama', 'openai']),
+    );
     expect(ids).toEqual(expect.arrayContaining(['sambanova', 'together']));
 
     const opencode = getPreset('opencode-cli');
@@ -61,6 +63,20 @@ describe('curated provider presets', () => {
       requiresApiKey: false,
       cli: { command: 'codex', loginArgs: ['login', '--device-auth'] },
     });
+    // GitHub Copilot Enterprise/Student seats run through the CLI, never an API key.
+    const copilot = getPreset('copilot-cli');
+    expect(copilot).toMatchObject({
+      kind: 'cli',
+      transport: 'cli',
+      requiresApiKey: false,
+      defaultModel: 'auto',
+      cli: {
+        command: 'copilot',
+        loginArgs: ['login', '--device-code'],
+        runArgs: ['-p', '--output-format', 'json', '--silent'],
+      },
+    });
+    expect(copilot?.freeTier.available).toBe(true);
     expect(getPreset('ollama')).toMatchObject({
       kind: 'local',
       requiresApiKey: false,
@@ -96,6 +112,7 @@ describe('curated provider presets', () => {
     ]);
     expect(chain.ids).toContain('opencode-cli');
     expect(chain.ids).toContain('codex-cli');
+    expect(chain.ids).toContain('copilot-cli');
     expect(chain.ids).toContain('ollama');
   });
 
@@ -105,7 +122,11 @@ describe('curated provider presets', () => {
     expect(registry.freeCloud()).toHaveLength(12);
     expect(registry.byTier(1)).toHaveLength(3);
     expect(registry.byTier(2).length).toBeGreaterThanOrEqual(8);
-    expect(registry.cli().map((preset) => preset.id)).toEqual(['opencode-cli', 'codex-cli']);
+    expect(registry.cli().map((preset) => preset.id)).toEqual([
+      'opencode-cli',
+      'codex-cli',
+      'copilot-cli',
+    ]);
     expect(() => registry.require('missing-provider')).toThrow(/Unknown provider preset/);
   });
 });

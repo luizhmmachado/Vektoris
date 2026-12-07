@@ -75,6 +75,8 @@ function render(
   extras: {
     cliConnections?: SettingsDrawerProps['cliConnections'];
     usage?: SettingsDrawerProps['usage'];
+    vaultPath?: string;
+    backupPath?: string;
   } = {},
 ) {
   return renderToStaticMarkup(
@@ -98,6 +100,8 @@ function render(
       usage={extras.usage ?? []}
       usageRefreshing={false}
       onRefreshUsage={vi.fn()}
+      vaultPath={extras.vaultPath}
+      backupPath={extras.backupPath}
     />,
   );
 }
@@ -215,5 +219,23 @@ describe('SettingsDrawer quota meters', () => {
     const markup = render('credentials');
     expect(markup).not.toContain('restante');
     expect(markup).not.toContain('usage-meter-fill');
+  });
+});
+
+describe('SettingsDrawer credential vault', () => {
+  it('explains that keys survive uninstall and shows where they live', () => {
+    const markup = render(
+      'credentials',
+      {},
+      {
+        vaultPath: '/home/dev/.local/share/vektoris/credentials.vault',
+        backupPath: '/home/dev/.local/share/vektoris/backup/vektoris-credentials.json',
+      },
+    );
+    expect(markup).toContain('desinstalar e instalar de novo mantém tudo');
+    expect(markup).toContain('credentials.vault');
+    expect(markup).toContain('vektoris-credentials.json');
+    expect(markup).toContain('Exportar chaves');
+    expect(markup).toContain('Importar backup');
   });
 });

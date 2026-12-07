@@ -159,7 +159,14 @@ directory is a git repository; otherwise use **Open workspace**.
 
 Persistent data lives under the platform data directory (`~/.local/share/vektoris/` on
 Linux): `vektoris.db` is the conversation/attempt/health store and `recent-workspaces.json`
-keeps the workspace history. Credentials live in the OS keyring, not in SQLite.
+keeps the workspace history.
+
+Saved API keys live in `credentials.vault`, an encrypted file in that same folder, so
+uninstalling or reinstalling the app — or switching between the AppImage and the `.deb` —
+never asks for the keys again. A plaintext backup (`backup/vektoris-credentials.json`) can be
+exported and re-imported from **Settings → Credentials** to move the keys to another
+machine; the vault itself is bound to the machine that created it. Secrets from older
+builds (OS keyring / session memory) are copied into the vault once at startup.
 
 Rust crates are validated without building Tauri:
 
@@ -208,7 +215,9 @@ Commands:
 | `apply_patch`       | Writes approved hunks to the real workspace atomically             |
 | `apply_all`         | Applies every patch with approved hunks                            |
 | `save_chain`        | Validates and persists the provider order to `chain.json`          |
-| `save_credential`   | Writes a secret to the keyring (or the session fallback)           |
+| `save_credential`   | Writes a secret to the portable `credentials.vault`              |
+| `export_credentials` / `import_credentials` | Writes or restores the plaintext backup            |
+| `open_data_dir`     | Reveals the data folder so the vault can be backed up              |
 | `run_cli_task`      | Resets the shadow tree and runs a CLI agent inside a PTY           |
 | `start_auth_flow`   | Runs the provider's OAuth/device login inside a PTY                |
 | `open_external`     | Opens an http(s) API-key/docs page in the default browser          |
@@ -259,9 +268,12 @@ The screen follows the Figma desktop frame:
 - Native Tauri compilation requires webview system libraries. The Rust core and the
   frontend are validated independently; the native shell should be built on a workstation
   with the Tauri prerequisites installed.
-- Linux keyring access uses the Secret Service when available. Headless or containerized
-  sessions fall back to a per-process memory store, which is reported as `hybrid` in the
-  status bar. Production secrets should be stored on a desktop session with a real keyring.
+- The vault is encrypted with a key derived from a random salt in `vault.salt`. It survives
+  reinstalls of the app but not the deletion of the data folder; `vault.salt` and
+  `credentials.vault` must be kept together. A vault copied to another machine is refused
+  (and reported in the timeline) instead of being silently reset.
+- Headless or containerized sessions no longer lose credentials: the vault is a plain file,
+  and the OS keyring is only read once to adopt secrets saved by older builds.
 - The phone companion is validated on Android; an iOS build still needs a signing setup.
 - The Tauri CSP is still permissive. The app loads only local assets, but the policy should
   be tightened before any remote web content is embedded.

@@ -44,6 +44,8 @@ export interface SettingsDrawerProps {
   usage: ProviderUsage[];
   usageRefreshing: boolean;
   onRefreshUsage: () => void;
+  vaultPath?: string;
+  backupPath?: string;
 }
 
 function formatShare(percent: number): string {
@@ -116,6 +118,8 @@ export function SettingsDrawer({
   usage,
   usageRefreshing,
   onRefreshUsage,
+  vaultPath,
+  backupPath,
 }: SettingsDrawerProps) {
   const [draft, setDraft] = useState<ChainConfig>(chain);
   const [secrets, setSecrets] = useState<Record<string, string>>({});
@@ -130,6 +134,7 @@ export function SettingsDrawer({
   const [customNotice, setCustomNotice] = useState<string | null>(null);
   const [linkNotice, setLinkNotice] = useState<string | null>(null);
   const [modelFilter, setModelFilter] = useState<Record<string, string>>({});
+  const [backupNotice, setBackupNotice] = useState<string | null>(null);
 
   useEffect(() => {
     setDraft(chain);
@@ -814,6 +819,62 @@ export function SettingsDrawer({
                 Cole a chave e clique em Salvar. Ela é gravada no keyring do sistema e nunca volta
                 para a interface; aqui só aparece o estado configurado.
               </p>
+              <div className="vault-card">
+                <div className="vault-copy">
+                  <span className="mono eyebrow">SUAS CHAVES FICAM SALVAS</span>
+                  <p className="drawer-copy">
+                    As chaves são gravadas em um cofre cifrado no disco, fora do pacote do
+                    aplicativo — desinstalar e instalar de novo mantém tudo. O app também gera um
+                    backup em texto puro para você guardar; importar restaura em qualquer máquina.
+                  </p>
+                  {vaultPath ? <code className="mono vault-path">{vaultPath}</code> : null}
+                  {backupPath ? <code className="mono vault-path">{backupPath}</code> : null}
+                  {backupNotice ? <span className="mono vault-notice">{backupNotice}</span> : null}
+                </div>
+                <div className="vault-actions">
+                  <button
+                    type="button"
+                    className="mini-button mini-approve"
+                    disabled={busy}
+                    onClick={async () => {
+                      try {
+                        const path = await api.exportCredentials();
+                        setBackupNotice(`backup salvo em ${path}`);
+                      } catch (cause) {
+                        setBackupNotice(cause instanceof Error ? cause.message : String(cause));
+                      }
+                    }}
+                  >
+                    Exportar chaves
+                  </button>
+                  <button
+                    type="button"
+                    className="mini-button"
+                    disabled={busy}
+                    onClick={async () => {
+                      try {
+                        const outcome = await api.importCredentials();
+                        setBackupNotice(
+                          outcome.added > 0
+                            ? `${outcome.added} chave(s) restaurada(s)`
+                            : 'nenhuma chave nova no backup',
+                        );
+                      } catch (cause) {
+                        setBackupNotice(cause instanceof Error ? cause.message : String(cause));
+                      }
+                    }}
+                  >
+                    Importar backup
+                  </button>
+                  <button
+                    type="button"
+                    className="mini-button"
+                    onClick={() => void api.openDataDir().catch(() => undefined)}
+                  >
+                    Abrir pasta de dados
+                  </button>
+                </div>
+              </div>
               <div className="guide-callout">
                 <div>
                   <strong>Não sabe onde gerar a chave?</strong>

@@ -966,6 +966,8 @@ export function App() {
         cliConnections={cliConnections}
         usage={usage}
         usageRefreshing={usageRefreshing}
+        vaultPath={payload?.vaultPath}
+        backupPath={payload?.credentialsBackupPath}
         onRefreshUsage={() => {
           void refreshConnections();
           void refreshUsage();

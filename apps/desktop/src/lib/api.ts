@@ -15,6 +15,7 @@ import type {
   CliConnection,
   CloudFetchEvent,
   CloudFetchRequest,
+  CredentialImportOutcome,
   CredentialStatus,
   Decision,
   HunkDecision,
@@ -77,6 +78,12 @@ export const api = {
       : desktopOnly(),
   deleteCredential: (providerId: string) =>
     isTauri() ? invoke<CredentialStatus[]>('delete_credential', { providerId }) : desktopOnly(),
+  exportCredentials: () => (isTauri() ? invoke<string>('export_credentials') : desktopOnly()),
+  importCredentials: (path?: string) =>
+    isTauri()
+      ? invoke<CredentialImportOutcome>('import_credentials', { path: path ?? null })
+      : desktopOnly(),
+  openDataDir: () => (isTauri() ? invoke<string>('open_data_dir') : desktopOnly()),
   /** Browser-only development fallback; inside Tauri secrets must stay in Rust. */
   getCredential: (_providerId: string) => (isTauri() ? Promise.resolve(null) : desktopOnly()),
   cloudFetch: async (request: CloudFetchRequest, onEvent: (event: CloudFetchEvent) => void) => {

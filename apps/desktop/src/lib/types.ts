@@ -152,6 +152,13 @@ export interface BootstrapPayload {
   providerHealth: ProviderHealthRecord[];
   cliConnections: CliConnection[];
   usage: ProviderUsage[];
+  vaultPath: string;
+  credentialsBackupPath: string;
+}
+
+export interface CredentialImportOutcome {
+  added: number;
+  source: string;
 }
 
 export interface CliConnection {

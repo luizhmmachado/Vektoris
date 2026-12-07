@@ -116,6 +116,10 @@ const QUOTA_PATTERNS = [
   /usage limit (?:reached|exceeded)/i,
   /you(?:'ve| have) hit your usage limit/i,
   /(?:5-hour|weekly|daily|monthly) limit (?:reached|exceeded)/i,
+  // GitHub Copilot: "You have exceeded your premium request allowance."
+  /premium requests? (?:limit|allowance|quota)/i,
+  /(?:no|not enough) (?:remaining )?(?:premium )?requests? (?:left|remaining|available)/i,
+  /exceeded your (?:premium|included) (?:request|interaction)s?/i,
 ];
 
 const RATE_PATTERNS = [
@@ -134,6 +138,9 @@ const AUTH_PATTERNS = [
   /not logged in/i,
   /please (?:run|use) .*login/i,
   /token (?:has )?expired/i,
+  // GitHub Copilot ships without a seat or with the policy disabled.
+  /copilot (?:is )?not (?:enabled|authorized)/i,
+  /(?:no|missing) (?:active )?copilot (?:subscription|seat|licen[cs]e)/i,
 ];
 
 const UNAVAILABLE_PATTERNS = [

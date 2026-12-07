@@ -11,6 +11,7 @@ export const DEFAULT_FALLBACK_CHAIN = [
   'github-models',
   'opencode-cli',
   'codex-cli',
+  'copilot-cli',
   'nvidia-nim',
   'mistral',
   'cloudflare-workers-ai',

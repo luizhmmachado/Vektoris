@@ -18,6 +18,7 @@ export * from './cli/parse-utils.js';
 export * from './cli/base.js';
 export * from './cli/opencode.js';
 export * from './cli/codex.js';
+export * from './cli/copilot.js';
 export * from './cli/factory.js';
 
 export const CORE_ORCHESTRATOR_VERSION = '0.1.0';

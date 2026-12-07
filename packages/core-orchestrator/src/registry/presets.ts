@@ -430,6 +430,31 @@ export const CLI_PRESETS: readonly ProviderPreset[] = [
       runArgs: ['exec', '--json'],
     },
   },
+  {
+    id: 'copilot-cli',
+    displayName: 'GitHub Copilot CLI (Copilot seat)',
+    kind: 'cli',
+    tier: 3,
+    transport: 'cli',
+    defaultModel: 'auto',
+    // Only GitHub Models tokens are forwarded as a fallback; a plain repo-scoped token
+    // would otherwise shadow the Copilot login and break every run.
+    envVars: ['GITHUB_MODELS_TOKEN'],
+    requiresApiKey: false,
+    capabilities: CLI_CAPS,
+    freeTier: {
+      available: true,
+      notes:
+        'Uses the Copilot seat you already have (Student, Pro, Business or Enterprise) through copilot login or a Copilot-enabled token in COPILOT_GITHUB_TOKEN/GH_TOKEN/GITHUB_TOKEN.',
+      requiresCard: false,
+    },
+    docsUrl: 'https://docs.github.com/en/copilot/how-tos/copilot-cli',
+    cli: {
+      command: 'copilot',
+      loginArgs: ['login', '--device-code'],
+      runArgs: ['-p', '--output-format', 'json', '--silent'],
+    },
+  },
 ];
 
 export const LOCAL_PRESETS: readonly ProviderPreset[] = [

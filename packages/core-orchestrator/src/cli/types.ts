@@ -41,6 +41,8 @@ export interface CliMessageEvent {
   role: 'assistant' | 'system' | 'user' | 'tool';
   text: string;
   final: boolean;
+  /** Some CLIs report usage on the message itself instead of a separate record. */
+  usage?: TokenUsage;
 }
 
 export interface CliReasoningEvent {
@@ -79,7 +81,7 @@ export type CliStreamEvent =
   | CliErrorEvent
   | CliUnknownEvent;
 
-export type CliName = 'opencode' | 'codex';
+export type CliName = 'opencode' | 'codex' | 'copilot';
 
 export interface CliAgentAdapterOptions {
   runner: CliProcessRunner;

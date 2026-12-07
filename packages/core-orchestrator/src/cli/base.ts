@@ -58,7 +58,9 @@ function collectToolCalls(events: readonly CliStreamEvent[]): ToolCallResult[] {
 function collectUsage(events: readonly CliStreamEvent[]): TokenUsage {
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index];
-    if (event && event.type === 'usage') return event.usage;
+    if (!event) continue;
+    if (event.type === 'usage') return event.usage;
+    if (event.type === 'message' && event.usage !== undefined) return event.usage;
   }
   return emptyUsage();
 }

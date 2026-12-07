@@ -27,6 +27,7 @@ import type {
   TimelineEntry,
   ToastEvent,
 } from './types';
+import { PREVIEW_BRIDGE, PREVIEW_PAYLOAD } from './preview';
 
 export const EVENTS = {
   timeline: 'vektoris://timeline',
@@ -50,6 +51,25 @@ function desktopOnly(): never {
   throw new Error('Vektoris must run inside the Tauri desktop application.');
 }
 
+/**
+ * The browser build (vite) has no Rust host. With `preview=1` in the URL it
+ * renders the review screen against a fixed snapshot so the layout can be
+ * compared to the Figma frame; any other URL keeps failing loudly.
+ */
+export function previewMode(href?: string): boolean {
+  if (!href && typeof window === 'undefined') return false;
+  const url = new URL(href ?? window.location.href);
+  return url.searchParams.get('preview') === '1';
+}
+
+/**
+ * Browser previews have no Rust host; reads resolve to nothing so the review
+ * screen can render, while writes keep the real signatures of their types.
+ */
+function previewNull(): Promise<never> {
+  return Promise.reject(new Error('preview'));
+}
+
 export const api = {
   openExternal: async (url: string) => {
     if (!isTauri()) {
@@ -58,34 +78,65 @@ export const api = {
     }
     await invoke<void>('open_external', { url });
   },
-  bootstrap: () => (isTauri() ? invoke<BootstrapPayload>('bootstrap') : desktopOnly()),
+  bootstrap: () => {
+    if (isTauri()) return invoke<BootstrapPayload>('bootstrap');
+    if (previewMode()) return Promise.resolve(PREVIEW_PAYLOAD);
+    return desktopOnly();
+  },
   openWorkspace: (path: string) =>
-    isTauri() ? invoke<BootstrapPayload>('open_workspace', { path }) : desktopOnly(),
+    isTauri()
+      ? invoke<BootstrapPayload>('open_workspace', { path })
+      : previewMode()
+        ? previewNull()
+        : desktopOnly(),
   decideHunk: (patchId: string, hunkId: string, decision: HunkDecision) =>
-    isTauri() ? invoke<PatchRecord>('decide_hunk', { patchId, hunkId, decision }) : desktopOnly(),
+    isTauri()
+      ? invoke<PatchRecord>('decide_hunk', { patchId, hunkId, decision })
+      : previewMode()
+        ? previewNull()
+        : desktopOnly(),
   decidePatch: (patchId: string, decision: Decision, reason?: string) =>
     isTauri()
       ? invoke<PatchRecord>('decide_patch', { patchId, decision, reason: reason ?? null })
-      : desktopOnly(),
+      : previewMode()
+        ? previewNull()
+        : desktopOnly(),
   applyPatch: (patchId: string) =>
-    isTauri() ? invoke<ApplyOutcome>('apply_patch', { patchId }) : desktopOnly(),
+    isTauri()
+      ? invoke<ApplyOutcome>('apply_patch', { patchId })
+      : previewMode()
+        ? previewNull()
+        : desktopOnly(),
   applyAll: () => (isTauri() ? invoke<ApplyOutcome[]>('apply_all') : desktopOnly()),
   saveChain: (chain: ChainConfig) =>
-    isTauri() ? invoke<ChainConfig>('save_chain', { chain }) : desktopOnly(),
+    isTauri()
+      ? invoke<ChainConfig>('save_chain', { chain })
+      : previewMode()
+        ? previewNull()
+        : desktopOnly(),
   saveCredential: (providerId: string, secret: string) =>
     isTauri()
       ? invoke<CredentialStatus[]>('save_credential', { providerId, secret })
-      : desktopOnly(),
+      : previewMode()
+        ? previewNull()
+        : desktopOnly(),
   deleteCredential: (providerId: string) =>
-    isTauri() ? invoke<CredentialStatus[]>('delete_credential', { providerId }) : desktopOnly(),
+    isTauri()
+      ? invoke<CredentialStatus[]>('delete_credential', { providerId })
+      : previewMode()
+        ? previewNull()
+        : desktopOnly(),
   exportCredentials: () => (isTauri() ? invoke<string>('export_credentials') : desktopOnly()),
   importCredentials: (path?: string) =>
     isTauri()
       ? invoke<CredentialImportOutcome>('import_credentials', { path: path ?? null })
-      : desktopOnly(),
+      : previewMode()
+        ? previewNull()
+        : desktopOnly(),
   openDataDir: () => (isTauri() ? invoke<string>('open_data_dir') : desktopOnly()),
   /** Browser-only development fallback; inside Tauri secrets must stay in Rust. */
-  getCredential: (_providerId: string) => (isTauri() ? Promise.resolve(null) : desktopOnly()),
+  getCredential: (_providerId: string) =>
+    isTauri() || previewMode() ? Promise.resolve(null) : desktopOnly(),
   cloudFetch: async (request: CloudFetchRequest, onEvent: (event: CloudFetchEvent) => void) => {
     if (!isTauri()) desktopOnly();
     const channel = new Channel<CloudFetchEvent>();
@@ -96,11 +147,17 @@ export const api = {
     isTauri() ? invoke<boolean>('cancel_cloud_request', { requestId }) : Promise.resolve(false),
   listWorkspaceFiles: () => (isTauri() ? invoke<string[]>('list_workspace_files') : desktopOnly()),
   readWorkspaceFile: (path: string) =>
-    isTauri() ? invoke<string>('read_workspace_file', { path }) : desktopOnly(),
+    isTauri()
+      ? invoke<string>('read_workspace_file', { path })
+      : previewMode()
+        ? previewNull()
+        : desktopOnly(),
   stageUnifiedDiff: (diff: string, providerId: string, model: string, taskId: string) =>
     isTauri()
       ? invoke<PatchRecord[]>('stage_unified_diff', { diff, providerId, model, taskId })
-      : desktopOnly(),
+      : previewMode()
+        ? previewNull()
+        : desktopOnly(),
   recordTimeline: (
     entryType: string,
     message: string,
@@ -114,23 +171,49 @@ export const api = {
           providerId: providerId ?? null,
           metadata: metadata ?? null,
         })
-      : desktopOnly(),
+      : previewMode()
+        ? previewNull()
+        : desktopOnly(),
   runCliTask: (providerId: string, prompt: string) =>
-    isTauri() ? invoke<string>('run_cli_task', { providerId, prompt }) : desktopOnly(),
+    isTauri()
+      ? invoke<string>('run_cli_task', { providerId, prompt })
+      : previewMode()
+        ? previewNull()
+        : desktopOnly(),
   listChatSessions: (workspaceRoot?: string | null) =>
     isTauri()
       ? invoke<ChatSessionSummary[]>('list_chat_sessions', { workspaceRoot: workspaceRoot ?? null })
-      : desktopOnly(),
-  createChatSession: (workspaceRoot: string, title?: string) =>
+      : previewMode()
+        ? Promise.resolve([])
+        : previewMode()
+          ? previewNull()
+          : desktopOnly(),
+  createChatSession: (workspaceRoot: string, title?: string): Promise<ChatSessionDetail> =>
     isTauri()
       ? invoke<ChatSessionDetail>('create_chat_session', { workspaceRoot, title: title ?? null })
-      : desktopOnly(),
+      : previewMode()
+        ? Promise.reject(new Error('preview'))
+        : desktopOnly(),
   getChatSession: (sessionId: string) =>
-    isTauri() ? invoke<ChatSessionDetail>('get_chat_session', { sessionId }) : desktopOnly(),
+    isTauri()
+      ? invoke<ChatSessionDetail>('get_chat_session', { sessionId })
+      : previewMode()
+        ? Promise.reject(new Error('preview'))
+        : previewMode()
+          ? previewNull()
+          : desktopOnly(),
   renameChatSession: (sessionId: string, title: string) =>
-    isTauri() ? invoke<void>('rename_chat_session', { sessionId, title }) : desktopOnly(),
+    isTauri()
+      ? invoke<void>('rename_chat_session', { sessionId, title })
+      : previewMode()
+        ? previewNull()
+        : desktopOnly(),
   deleteChatSession: (sessionId: string) =>
-    isTauri() ? invoke<void>('delete_chat_session', { sessionId }) : desktopOnly(),
+    isTauri()
+      ? invoke<void>('delete_chat_session', { sessionId })
+      : previewMode()
+        ? previewNull()
+        : desktopOnly(),
   appendChatMessage: (input: {
     sessionId: string;
     role: ChatRole;
@@ -143,7 +226,9 @@ export const api = {
   setChatSessionProvider: (sessionId: string, providerId: string | null, model: string | null) =>
     isTauri()
       ? invoke<void>('set_chat_session_provider', { sessionId, providerId, model })
-      : desktopOnly(),
+      : previewMode()
+        ? previewNull()
+        : desktopOnly(),
   setActiveChat: (
     sessionId: string,
     goal: string,
@@ -152,7 +237,9 @@ export const api = {
   ) =>
     isTauri()
       ? invoke<void>('set_active_chat', { sessionId, goal, providerId, model })
-      : desktopOnly(),
+      : previewMode()
+        ? previewNull()
+        : desktopOnly(),
   clearActiveChat: () => (isTauri() ? invoke<void>('clear_active_chat') : desktopOnly()),
   recordAttempt: (input: {
     sessionId?: string | null;
@@ -168,11 +255,23 @@ export const api = {
   listAttempts: (sessionId?: string | null) =>
     isTauri()
       ? invoke<AttemptRecord[]>('list_attempts', { sessionId: sessionId ?? null })
-      : desktopOnly(),
+      : previewMode()
+        ? previewNull()
+        : desktopOnly(),
   listProviderHealth: () =>
-    isTauri() ? invoke<ProviderHealthRecord[]>('list_provider_health') : desktopOnly(),
+    isTauri()
+      ? invoke<ProviderHealthRecord[]>('list_provider_health')
+      : previewMode()
+        ? Promise.resolve([])
+        : previewMode()
+          ? previewNull()
+          : desktopOnly(),
   saveProviderHealth: (records: ProviderHealthRecord[]) =>
-    isTauri() ? invoke<void>('save_provider_health', { records }) : desktopOnly(),
+    isTauri()
+      ? invoke<void>('save_provider_health', { records })
+      : previewMode()
+        ? previewNull()
+        : desktopOnly(),
   runCliAgent: (providerId: string, args: string[], runId: string) =>
     isTauri()
       ? invoke<{
@@ -182,24 +281,58 @@ export const api = {
           stderr: string;
           stagedPatchIds: string[];
         }>('run_cli_agent', { providerId, args, runId })
-      : desktopOnly(),
+      : previewMode()
+        ? previewNull()
+        : desktopOnly(),
   cancelCliAgent: (runId: string) =>
     isTauri() ? invoke<boolean>('cancel_cli_agent', { runId }) : Promise.resolve(false),
   resetShadowWorktree: () => (isTauri() ? invoke<void>('reset_shadow_worktree') : desktopOnly()),
   startAuthFlow: (providerId: string) =>
-    isTauri() ? invoke<string>('start_auth_flow', { providerId }) : desktopOnly(),
+    isTauri()
+      ? invoke<string>('start_auth_flow', { providerId })
+      : previewMode()
+        ? previewNull()
+        : desktopOnly(),
   sendProcessInput: (processId: string, data: string) =>
-    isTauri() ? invoke('send_process_input', { processId, data }) : desktopOnly(),
+    isTauri()
+      ? invoke('send_process_input', { processId, data })
+      : previewMode()
+        ? previewNull()
+        : desktopOnly(),
   resizeProcess: (processId: string, cols: number, rows: number) =>
-    isTauri() ? invoke('resize_process', { processId, cols, rows }) : desktopOnly(),
+    isTauri()
+      ? invoke('resize_process', { processId, cols, rows })
+      : previewMode()
+        ? previewNull()
+        : desktopOnly(),
   cancelProcess: (processId: string) =>
-    isTauri() ? invoke('cancel_process', { processId }) : desktopOnly(),
-  bridgeStatus: () => (isTauri() ? invoke<BridgeStatus>('bridge_status') : desktopOnly()),
-  cliConnections: () => (isTauri() ? invoke<CliConnection[]>('cli_connections') : desktopOnly()),
+    isTauri()
+      ? invoke('cancel_process', { processId })
+      : previewMode()
+        ? previewNull()
+        : desktopOnly(),
+  bridgeStatus: (): Promise<BridgeStatus> =>
+    isTauri()
+      ? invoke<BridgeStatus>('bridge_status')
+      : previewMode()
+        ? Promise.resolve(PREVIEW_BRIDGE)
+        : desktopOnly(),
+  cliConnections: () =>
+    isTauri()
+      ? invoke<CliConnection[]>('cli_connections')
+      : previewMode()
+        ? Promise.resolve(PREVIEW_PAYLOAD.cliConnections)
+        : previewMode()
+          ? previewNull()
+          : desktopOnly(),
   providerUsage: (providerIds?: string[]) =>
     isTauri()
       ? invoke<ProviderUsage[]>('provider_usage', { providerIds: providerIds ?? null })
-      : desktopOnly(),
+      : previewMode()
+        ? Promise.resolve(PREVIEW_PAYLOAD.usage ?? [])
+        : previewMode()
+          ? previewNull()
+          : desktopOnly(),
   saveCustomProvider: (input: {
     id?: string;
     displayName: string;
@@ -208,7 +341,11 @@ export const api = {
     modelId: string;
   }) => (isTauri() ? invoke<BootstrapPayload>('save_custom_provider', input) : desktopOnly()),
   deleteCustomProvider: (providerId: string) =>
-    isTauri() ? invoke<BootstrapPayload>('delete_custom_provider', { providerId }) : desktopOnly(),
+    isTauri()
+      ? invoke<BootstrapPayload>('delete_custom_provider', { providerId })
+      : previewMode()
+        ? previewNull()
+        : desktopOnly(),
 };
 
 export async function onTimeline(handler: (entry: TimelineEntry) => void): Promise<UnlistenFn> {

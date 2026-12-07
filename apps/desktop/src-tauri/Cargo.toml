@@ -1,6 +1,6 @@
 [package]
 name = "vektoris-desktop"
-version = "0.0.1"
+version = "1.0.0"
 description = "Vektoris desktop shell"
 authors = ["Vektoris"]
 edition = "2021"

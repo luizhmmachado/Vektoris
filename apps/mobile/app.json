@@ -2,7 +2,7 @@
   "expo": {
     "name": "Vektoris Companion",
     "slug": "vektoris-companion",
-    "version": "0.0.1",
+    "version": "1.0.0",
     "orientation": "portrait",
     "scheme": "vektoris",
     "userInterfaceStyle": "dark",

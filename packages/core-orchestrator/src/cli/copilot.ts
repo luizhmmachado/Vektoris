@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
 import { mkdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -108,16 +109,25 @@ export class CopilotCliAdapter extends BaseCliAgentAdapter {
   /** Copilot ignores the run when it cannot write the counters it was asked for. */
   private async ensureUsageDirectory(): Promise<void> {
     await mkdir(this.usageDirectory(), { recursive: true, mode: 0o700 }).catch(() => undefined);
+    if (this.usageCleanup) return;
+    // The directory holds nothing between runs, so it goes away with the process.
+    this.usageCleanup = true;
+    process.once('exit', () => {
+      try {
+        fs.rmSync(this.usageDirectory(), { recursive: true, force: true });
+      } catch {
+        // A read-only or already removed temp dir must not fail the shutdown.
+      }
+    });
   }
+
+  private usageCleanup = false;
 
   buildLoginSpec(): CliSpawnSpec {
     return { ...this.spawnBase(), args: ['login', '--device-code'] };
   }
 
-  /**
-   * Copilot reports exact input/output counters only through `--usage-output-file`,
-   * which is why this adapter owns the spawn instead of the base runner.
-   */
+  /** Exact counters live in the file Copilot writes, not in the transcript. */
   protected override async collectMeasuredUsage(
     spec: CliSpawnSpec,
     parsed: TokenUsage,

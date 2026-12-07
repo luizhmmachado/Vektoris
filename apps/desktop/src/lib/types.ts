@@ -271,6 +271,8 @@ export interface BridgePairing {
   sessionToken: string;
   workspaceName: string;
   expiresAt: string;
+  /** Alternate addresses (Tailscale/WireGuard or an explicit host) tried after the LAN one. */
+  hosts?: string[];
 }
 
 export interface BridgeStatus {

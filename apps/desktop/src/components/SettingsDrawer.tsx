@@ -1110,10 +1110,74 @@ export function SettingsDrawer({
                 ) : null}
               </div>
               {bridgeStatus?.pairing ? (
-                <p className="drawer-copy mono">
-                  Scan this QR in the Android companion, or use {bridgeStatus.pairing.ip}:
-                  {bridgeStatus.pairing.port} on the LAN.
-                </p>
+                <div className="pairing-details">
+                  <p className="drawer-copy mono">
+                    LAN: {bridgeStatus.pairing.ip}:{bridgeStatus.pairing.port}
+                  </p>
+                  {bridgeStatus.pairing.hosts?.length ? (
+                    <p className="drawer-copy mono">
+                      Away from home: {bridgeStatus.pairing.hosts.join(' · ')}
+                    </p>
+                  ) : (
+                    <p className="drawer-copy">
+                      To prompt from another network, install Tailscale (free) on the desktop and
+                      the phone — the guide below has the steps — then reopen the app: the QR also
+                      carries the tailnet address.
+                    </p>
+                  )}
+                  <details className="guide-details">
+                    <summary>Pairing payload (paste into the phone)</summary>
+                    <textarea
+                      className="pairing-payload mono"
+                      readOnly
+                      rows={7}
+                      value={JSON.stringify(bridgeStatus.pairing, null, 2)}
+                      onFocus={(event) => event.currentTarget.select()}
+                    />
+                  </details>
+                  <details className="guide-details">
+                    <summary>Usar o celular fora de casa (Tailscale, grátis)</summary>
+                    <ol>
+                      <li>
+                        Crie uma conta gratuita no plano Personal em{' '}
+                        <span className="mono">login.tailscale.com/start</span>.
+                      </li>
+                      <li>Instale o Tailscale no desktop e entre com essa conta.</li>
+                      <li>
+                        Instale o app no Android (Play Store), entre com a mesma conta e ative a
+                        VPN.
+                      </li>
+                      <li>
+                        Reinicie o Vektoris ou reabra esta aba: o QR passa a anunciar também o
+                        endereço 100.x do tailnet.
+                      </li>
+                      <li>
+                        No celular, escaneie o QR — ou copie o payload acima e cole no app quando
+                        estiver longe de casa.
+                      </li>
+                    </ol>
+                    <p className="guide-hint">
+                      O Android aceita uma VPN ativa por vez. Nada é publicado na internet: o
+                      WireGuard criptografa o caminho e o PC precisa estar ligado.
+                    </p>
+                    <div className="guide-action-row">
+                      <button
+                        type="button"
+                        className="mini-button"
+                        onClick={() => void openGuideLink('https://login.tailscale.com/start')}
+                      >
+                        Criar conta ↗
+                      </button>
+                      <button
+                        type="button"
+                        className="mini-button"
+                        onClick={() => void openGuideLink('https://tailscale.com/download')}
+                      >
+                        Baixar o Tailscale ↗
+                      </button>
+                    </div>
+                  </details>
+                </div>
               ) : null}
               <p className="drawer-copy">
                 CLI agents run inside a real PTY. OAuth device flows open here and keep the terminal

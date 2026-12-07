@@ -1907,6 +1907,18 @@ kbd {
   padding: 6px;
 }
 
+.pairing-payload {
+  width: 100%;
+  margin-top: 8px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--row);
+  color: var(--text);
+  font-size: 11px;
+  resize: vertical;
+}
+
 .terminal-hidden {
   display: none;
 }

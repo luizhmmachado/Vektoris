@@ -20,7 +20,7 @@ Approve/Deny review.
 | 12 curated cloud free-tier provider presets                               | Done   |
 | OpenAI-compatible adapter with HTTP 429/402/503/504 classification        | Done   |
 | Dynamic OpenRouter `:free` model discovery (`pricing.prompt === "0"`)     | Done   |
-| Embedded CLI interfaces for OpenCode (Zen free) and Codex (ChatGPT OAuth) | Done   |
+| Embedded CLI for OpenCode, Codex and Copilot (OAuth seats)                | Done   |
 | Provider health registry with `retryAfter` cooldowns                      | Done   |
 | Ordered, reorderable fallback chain                                       | Done   |
 | Context Handoff Protocol + history compaction                             | Done   |
@@ -93,7 +93,7 @@ vektoris/
 │   └── core-orchestrator/         # Routing, failover and handoff engine
 │       └── src/
 │           ├── adapters/          # OpenAI-compatible + OpenRouter discovery
-│           ├── cli/               # OpenCode/Codex runner interfaces + parsers
+│           ├── cli/               # OpenCode/Codex/Copilot runner interfaces + parsers
 │           ├── registry/          # Provider presets (tiers 1–3)
 │           ├── errors.ts          # Normalized failures + limit detection
 │           ├── fallback-chain.ts  # Ordered, reorderable priority queue
@@ -147,8 +147,9 @@ directory is a git repository; otherwise use **Open workspace**.
    notes, DeepAI model suggestions, and Claude/OpenAI examples that prefill the custom-provider
    form. Cloudflare asks for the Account ID together with the API token.
 2. Save each key in **Settings → Credentials**, then enable and reorder the ready providers
-   in **Cadeia de IAs**. OpenCode/Codex use their own OAuth login from **Runtime** instead of
-   an API key. DeepAI keys are stored the same way and sent only by the native Rust proxy.
+   in **Cadeia de IAs**. OpenCode, Codex and Copilot use their own OAuth login from **Runtime**
+   instead of an API key. DeepAI keys are stored the same way and sent only by the native Rust
+   proxy.
 3. The center column opens on **Conversa**. Send a prompt; the orchestrator picks the first
    healthy provider. If it is rate-limited, out of quota, times out or is unavailable, the
    context is handed to the next provider automatically.
@@ -200,7 +201,7 @@ headless machine.
   memory when no Secret Service is reachable. Secrets are never returned to the frontend.
 - **`chain`** mirrors the TypeScript fallback order, validates duplicate/empty/all-disabled
   chains, and supports reorder, toggle, model override and merge of newly added providers.
-- **`cli`** builds OpenCode/Codex run and login specs, streams piped output, and exposes a
+- **`cli`** builds OpenCode/Codex/Copilot run and login specs, streams piped output, exposes a
   `PtyControl` handle for interactive OAuth flows (write to stdin, kill the process).
 
 ### Tauri shell (`apps/desktop/src-tauri`)
@@ -413,19 +414,24 @@ Tier 3 adds the embedded CLIs and local/paid targets:
   provider already configured in OpenCode. No account/API key required.
 - **Codex CLI** — `codex exec --json`, authenticated through a free ChatGPT account with
   `codex login --device-auth` (no `OPENAI_API_KEY`).
+- **GitHub Copilot CLI** — `copilot -p --output-format json`, using the Copilot seat you
+  already pay for (Student, Pro, Business or Enterprise) through `copilot login --device-code`.
+  Needs Node 22+ and `npm install -g @github/copilot`; `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or
+  `GITHUB_TOKEN` skip the browser login. No API key and no separate billing.
 - **Ollama** — `http://localhost:11434/v1`, no key.
 - **OpenAI / custom OpenAI-compatible endpoint** — explicit paid fallbacks.
 
 CLI binaries are resolved from the desktop session `PATH`, the login shell `PATH` and the
 usual user-level install directories (`~/.opencode/bin`, `~/.local/bin`, `~/.bun/bin`,
 nvm/fnm node bins, Homebrew), so a GUI launch finds CLIs installed from a terminal.
-Override the lookup with `VEKTORIS_OPENCODE_BIN` / `VEKTORIS_CODEX_BIN`.
+Override the lookup with `VEKTORIS_OPENCODE_BIN` / `VEKTORIS_CODEX_BIN` /
+`VEKTORIS_COPILOT_BIN`.
 
 Default priority chain:
 
 ```text
 OpenRouter → DeepAI Code → Google AI Studio → Cerebras → Groq → GitHub Models
-→ OpenCode CLI → Codex CLI → NVIDIA NIM → Mistral
+→ OpenCode CLI → Codex CLI → GitHub Copilot CLI → NVIDIA NIM → Mistral
 → Cloudflare Workers AI → Paid OpenAI → Ollama
 ```
 
@@ -487,7 +493,7 @@ The suite validates the required failure cascade:
 - `test/exhaustion.test.ts` — all-provider exhaustion, skip logic, cooldown recovery.
 - `test/adapter.test.ts` — request/response mapping and HTTP 402/429/503/504/401 handling.
 - `test/openrouter.test.ts` — dynamic free-model filtering and catalog errors.
-- `test/cli.test.ts` — OpenCode/Codex invocation specs, NDJSON parsing and CLI quota
+- `test/cli.test.ts` — OpenCode/Codex/Copilot invocation specs, NDJSON parsing and CLI quota
   handoff into the next cloud provider.
 - `test/handoff.test.ts` — compaction, snapshot serialization and prompt injection.
 - `test/presets.test.ts` — all 11 presets, chain resolution and adapter factory.

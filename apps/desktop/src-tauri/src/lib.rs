@@ -3,6 +3,7 @@ mod chat;
 mod cloud;
 mod commands;
 mod providers;
+mod runtime_status;
 mod state;
 
 use state::AppState;
@@ -38,6 +39,8 @@ pub fn run() {
             commands::credential_status,
             commands::save_credential,
             commands::delete_credential,
+            runtime_status::cli_connections,
+            runtime_status::provider_usage,
             cloud::cloud_fetch,
             cloud::cancel_cloud_request,
             commands::save_custom_provider,

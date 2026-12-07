@@ -23,6 +23,7 @@ pub const EVENT_AGENT_OUTPUT: &str = "vektoris://agent-output";
 pub const EVENT_PROCESS_EXIT: &str = "vektoris://process-exit";
 pub const EVENT_TOAST: &str = "vektoris://toast";
 pub const EVENT_CLI_HANDOFF: &str = "vektoris://cli-handoff";
+pub const EVENT_USAGE: &str = "vektoris://usage";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -129,6 +130,8 @@ pub struct BootstrapPayload {
     pub recent_workspaces: Vec<String>,
     pub sessions: Vec<SessionSummary>,
     pub provider_health: Vec<ProviderHealthRecord>,
+    pub cli_connections: Vec<vektoris_core::CliConnection>,
+    pub usage: Vec<vektoris_core::ProviderUsage>,
 }
 
 #[derive(Debug, Clone)]
@@ -184,6 +187,10 @@ pub struct Inner {
     pub sessions: SessionStore,
     pub session_id: String,
     pub bridge: Arc<BridgeHub>,
+    /// Last successful quota probe per provider, so the drawer renders instantly.
+    pub usage_snapshot: Mutex<Vec<vektoris_core::ProviderUsage>>,
+    /// Debounces quota probes triggered by focus changes in the UI.
+    pub usage_last_refresh: Mutex<Option<std::time::Instant>>,
 }
 
 #[derive(Clone)]
@@ -217,6 +224,8 @@ impl AppState {
             session_id: format!("session-{}", &Uuid::new_v4().to_string()[..8]),
             data_dir,
             bridge: Arc::new(BridgeHub::new()),
+            usage_snapshot: Mutex::new(Vec::new()),
+            usage_last_refresh: Mutex::new(None),
         };
 
         let state = Self {
@@ -346,6 +355,17 @@ impl AppState {
             .credentials
             .status(&credential_ids)
             .unwrap_or_default();
+        let cli_ids = vektoris_core::CLI_PROVIDER_IDS
+            .iter()
+            .map(|id| id.to_string())
+            .collect::<Vec<_>>();
+        let cli_connections = vektoris_core::inspect_cli_connections(&cli_ids);
+        let usage = self
+            .inner
+            .usage_snapshot
+            .lock()
+            .map(|usage| usage.clone())
+            .unwrap_or_default();
 
         Ok(BootstrapPayload {
             app_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -361,6 +381,8 @@ impl AppState {
             recent_workspaces,
             sessions,
             provider_health,
+            cli_connections,
+            usage,
         })
     }
 

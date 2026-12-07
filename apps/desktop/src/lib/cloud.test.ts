@@ -328,6 +328,47 @@ describe('runAgentTask', () => {
       server.server.close();
     }
   });
+  it('reports the tokens Copilot writes to its usage file', async () => {
+    const cliProvider = {
+      ...provider('copilot-cli', ''),
+      kind: 'cli',
+      transport: 'cli',
+      defaultModel: 'auto',
+    };
+    api.runCliAgent.mockResolvedValue({
+      providerId: 'copilot-cli',
+      exitCode: 0,
+      stdout: JSON.stringify({ type: 'assistant.message', data: { content: 'pronto' } }) + '\n',
+      stderr: '',
+      stagedPatchIds: [],
+    });
+    api.appendChatMessage.mockImplementation(async (input: Record<string, unknown>) => ({
+      id: randomUUID(),
+      seq: 1,
+      content: null,
+      toolCalls: null,
+      toolCallId: null,
+      providerId: null,
+      model: null,
+      createdAt: new Date().toISOString(),
+      ...input,
+    }));
+
+    const result = await runAgentTask(payload([cliProvider]), {
+      sessionId: 'session_1',
+      prompt: 'edite',
+      history: [userMessage('edite')],
+    });
+
+    expect(result.providerId).toBe('copilot-cli');
+    expect(result.content).toBe('pronto');
+    expect(api.runCliAgent).toHaveBeenCalledWith(
+      'copilot-cli',
+      expect.arrayContaining(['--output-format', 'json', '--usage-output-file']),
+      expect.any(String),
+    );
+  });
+
   it('treats a CLI completion as the final answer without re-running its tools', async () => {
     const cliProvider = {
       ...provider('opencode-cli', ''),

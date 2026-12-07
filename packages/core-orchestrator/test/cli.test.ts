@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+
 import { describe, expect, it } from 'vitest';
 import {
   CodexCliAdapter,
@@ -218,8 +220,41 @@ describe('Copilot CLI adapter', () => {
     expect(spec.args).toEqual(expect.arrayContaining(['--silent', '--allow-all-tools']));
     // Verified against Copilot CLI 1.0.122: no human can answer the clarifying questions.
     expect(spec.args).toContain('--no-ask-user');
-    expect(spec.args.slice(-2)).toEqual(['--model', 'gpt-5.3-codex']);
+    expect(spec.args).toEqual(expect.arrayContaining(['--model', 'gpt-5.3-codex']));
+    // Exact counters come from the usage file, never from the transcript.
+    expect(spec.args).toEqual(expect.arrayContaining(['--usage-output-file']));
     expect(adapter.buildLoginSpec().args).toEqual(['login', '--device-code']);
+  });
+
+  it('reads exact token counters from the usage file the CLI writes', async () => {
+    const stdout = ndjson([finalAnswer]);
+    const runner = new FakeCliRunner((spec) => {
+      // The runner plays the CLI: it writes the counters file buildRunSpec asked for.
+      const index = spec.args.indexOf('--usage-output-file');
+      const target = spec.args[index + 1]!;
+      runUsageFile = target;
+      fs.writeFileSync(
+        target,
+        JSON.stringify({
+          tokenDetails: {
+            input: { tokenCount: 200 },
+            cache_read: { tokenCount: 50 },
+            cache_write: { tokenCount: 0 },
+            output: { tokenCount: 5 },
+          },
+        }),
+      );
+      return { exitCode: 0, stdout, stderr: '' };
+    });
+    let runUsageFile = '';
+    const adapter = new CopilotCliAdapter({ runner });
+
+    const result = await adapter.complete({ messages: [{ role: 'user', content: 'hi' }] });
+
+    expect(result.usage).toEqual({ promptTokens: 250, completionTokens: 5, totalTokens: 255 });
+    // The counters file is consumed and removed so a later run starts clean.
+    expect(runUsageFile.length).toBeGreaterThan(0);
+    expect(fs.existsSync(runUsageFile)).toBe(false);
   });
 
   it('omits --model so Copilot routes to the model the seat covers', () => {

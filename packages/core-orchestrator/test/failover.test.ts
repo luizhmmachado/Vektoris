@@ -117,6 +117,7 @@ describe('orchestrator failover with context handoff', () => {
     const groq = new FakeAdapter({ id: 'groq' });
 
     health.markFailure('openrouter', 'rate_limited', { retryAfterMs: 60_000 });
+    health.markFailure('openrouter', 'rate_limited', { retryAfterMs: 60_000 });
 
     const orchestrator = new Orchestrator({
       chain,

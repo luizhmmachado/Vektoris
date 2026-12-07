@@ -45,6 +45,9 @@ export const DEFAULT_COOLDOWNS_MS: Record<ProviderFailureKind, number> = {
   unknown: 10_000,
 };
 
+/** Cooldowns this long are trusted straight from the endpoint (e.g. Retry-After). */
+const IMMEDIATE_COOLDOWN_MS = 5 * 60_000;
+
 function toState(kind: ProviderFailureKind): ProviderHealthState {
   switch (kind) {
     case 'rate_limited':
@@ -160,7 +163,11 @@ export class ProviderHealthRegistry {
     const now = options.now ?? this.clock.now();
     const previous = this.get(providerId);
     const state = toState(kind);
-    const cooldown = options.retryAfterMs ?? DEFAULT_COOLDOWNS_MS[kind];
+    const cooldown = Math.max(0, options.retryAfterMs ?? DEFAULT_COOLDOWNS_MS[kind]);
+    // A long Retry-After or a repeated failure cools the provider down right away;
+    // a first transient error keeps it in the chain for a single immediate retry,
+    // so a temporary outage never silently hands the task to a lower-tier model.
+    const cooldownNow = previous.consecutiveFailures > 0 || cooldown >= IMMEDIATE_COOLDOWN_MS;
 
     const next: ProviderHealth = {
       providerId,
@@ -170,7 +177,7 @@ export class ProviderHealthRegistry {
       ...(options.error === undefined ? {} : { lastError: options.error }),
       ...(state === 'unconfigured' || state === 'disabled'
         ? {}
-        : { retryAfter: now + Math.max(0, cooldown) }),
+        : { retryAfter: now + (cooldownNow ? cooldown : 0) }),
     };
     this.states.set(providerId, next);
     return { ...next };

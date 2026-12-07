@@ -73,9 +73,9 @@ describe('fallback chain exhaustion', () => {
     expect(health.get('google-ai-studio').state).toBe('quota_exhausted');
     expect(health.get('cerebras').state).toBe('error');
 
-    expect(health.isAvailable('openrouter')).toBe(false);
-    clock.advance(60_001);
+    // A single 429 leaves the provider retryable once; a second one cools it down.
     expect(health.isAvailable('openrouter')).toBe(true);
+    expect(health.get('openrouter').retryAfter).toBe(clock.now());
     expect(health.isAvailable('google-ai-studio')).toBe(false);
     clock.advance(6 * 60 * 60 * 1000);
     expect(health.isAvailable('google-ai-studio')).toBe(true);

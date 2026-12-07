@@ -15,15 +15,18 @@ describe('ProviderHealthRegistry', () => {
       retryAfterMs: 15_000,
     });
     expect(health).toMatchObject({ state: 'rate_limited', consecutiveFailures: 1 });
-    expect(health.retryAfter).toBe(clock.now() + 15_000);
-    expect(registry.isAvailable('groq')).toBe(false);
-
-    clock.advance(15_001);
+    // A first transient error keeps the provider retryable; the chain retries it once.
+    expect(health.retryAfter).toBe(clock.now());
     expect(registry.isAvailable('groq')).toBe(true);
 
+    clock.advance(1_000);
     const second = registry.markFailure('groq', 'rate_limited', { retryAfterMs: 10_000 });
     expect(second.consecutiveFailures).toBe(2);
     expect(registry.retryAfter('groq')).toBe(clock.now() + 10_000);
+    expect(registry.isAvailable('groq')).toBe(false);
+
+    clock.advance(10_001);
+    expect(registry.isAvailable('groq')).toBe(true);
 
     registry.markHealthy('groq');
     const healthy = registry.get('groq');
@@ -91,5 +94,15 @@ describe('ProviderHealthRegistry', () => {
     const registry = new ProviderHealthRegistry({ clock });
     const health = registry.markFailure('cerebras', 'quota_exhausted');
     expect(health.retryAfter).toBe(clock.now() + DEFAULT_COOLDOWNS_MS.quota_exhausted);
+  });
+
+  it('cools a provider down immediately once it keeps failing', () => {
+    const clock = new ManualClock();
+    const registry = new ProviderHealthRegistry({ clock });
+    registry.markFailure('groq', 'rate_limited', { retryAfterMs: 15_000 });
+    expect(registry.isAvailable('groq')).toBe(true);
+    const health = registry.markFailure('groq', 'rate_limited', { retryAfterMs: 15_000 });
+    expect(health.retryAfter).toBe(clock.now() + 15_000);
+    expect(registry.isAvailable('groq')).toBe(false);
   });
 });

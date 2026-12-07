@@ -66,6 +66,11 @@ describe('end-to-end HTTP failover', () => {
 
     expect(result.providerId).toBe('groq');
     expect(result.completion.content).toBe('Applied the redirect fix.');
+    // A 300s Retry-After from the endpoint skips it right away instead of retrying.
+    expect(result.attempts.map((attempt) => `${attempt.providerId}:${attempt.outcome}`)).toEqual([
+      'openrouter:failure',
+      'groq:success',
+    ]);
     expect(result.attempts[0]).toMatchObject({
       providerId: 'openrouter',
       outcome: 'failure',
@@ -78,7 +83,7 @@ describe('end-to-end HTTP failover', () => {
     });
     expect(orchestrator.health.get('openrouter')).toMatchObject({
       state: 'rate_limited',
-      retryAfter: clock.now() + 60_000,
+      retryAfter: clock.now(),
     });
 
     const groqCall = fetchMock.mock.calls.find(([url]) => urlOf(url).includes('api.groq.com'));
@@ -126,17 +131,30 @@ describe('end-to-end HTTP failover', () => {
     await orchestrator.run(makeTask({ taskId: 'task_first' }));
     expect(openrouterCalls).toBe(1);
 
+    // The retry succeeds because the provider recovered after its single 429.
     const second = await orchestrator.run(makeTask({ taskId: 'task_second' }));
-    expect(second.providerId).toBe('groq');
-    expect(second.attempts[0]).toMatchObject({
+    expect(second.providerId).toBe('openrouter');
+    expect(second.attempts.map((attempt) => attempt.outcome)).toEqual(['success']);
+    expect(openrouterCalls).toBe(2);
+
+    const groqOnly = new Orchestrator({
+      chain: new FallbackChain(['openrouter', 'groq']),
+      adapters: [openrouter, groq],
+      clock,
+    });
+    groqOnly.health.markFailure('openrouter', 'rate_limited', { retryAfterMs: 60_000 });
+    groqOnly.health.markFailure('openrouter', 'rate_limited', { retryAfterMs: 60_000 });
+    const cooled = await groqOnly.run(makeTask({ taskId: 'task_cooled' }));
+    expect(cooled.providerId).toBe('groq');
+    expect(cooled.attempts[0]).toMatchObject({
       providerId: 'openrouter',
       outcome: 'skipped_unavailable',
     });
-    expect(openrouterCalls).toBe(1);
-
-    clock.advance(60_001);
-    const third = await orchestrator.run(makeTask({ taskId: 'task_third' }));
-    expect(third.providerId).toBe('openrouter');
     expect(openrouterCalls).toBe(2);
+    clock.advance(60_001);
+    const recovered = await groqOnly.run(makeTask({ taskId: 'task_recovered' }));
+    expect(recovered.providerId).toBe('openrouter');
+
+    expect(openrouterCalls).toBe(3);
   });
 });

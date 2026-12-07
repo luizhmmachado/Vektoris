@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::thread;
 
+use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 use uuid::Uuid;
 use vektoris_core::chain::ChainConfig;
@@ -1147,4 +1148,87 @@ mod tests {
         assert!(!is_http_url("javascript:alert(1)"));
         assert!(!is_http_url("https://example.com/\nrm -rf"));
     }
+}
+
+/// Where the plaintext backup lives, so users can copy it before uninstalling.
+#[tauri::command(rename_all = "camelCase")]
+pub fn credentials_backup_path(state: State<'_, AppState>) -> Result<String, String> {
+    let dir = state.inner.data_dir.join("backup");
+    Ok(dir
+        .join(vektoris_core::portable::VAULT_EXPORT_FILE)
+        .display()
+        .to_string())
+}
+
+/// Reveals the vault and the app data folder so a backup is one click away.
+#[tauri::command(rename_all = "camelCase")]
+pub fn open_data_dir(state: State<'_, AppState>) -> Result<String, String> {
+    let dir = state.inner.data_dir.clone();
+    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    #[cfg(target_os = "windows")]
+    let opener = "explorer";
+    #[cfg(target_os = "macos")]
+    let opener = "open";
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let opener = "xdg-open";
+    std::process::Command::new(opener)
+        .arg(&dir)
+        .spawn()
+        .map_err(|error| error.to_string())?;
+    Ok(dir.display().to_string())
+}
+
+/// Writes the plaintext backup and returns its path.
+#[tauri::command(rename_all = "camelCase")]
+pub fn export_credentials(state: State<'_, AppState>) -> Result<String, String> {
+    let backup = state.inner.data_dir.join("backup");
+    let store = state.inner.vault.clone();
+    let secrets = store.snapshot();
+    if secrets.is_empty() {
+        return Err("no saved key to export".to_string());
+    }
+    std::fs::create_dir_all(&backup).map_err(|error| error.to_string())?;
+    let path = backup.join(vektoris_core::portable::VAULT_EXPORT_FILE);
+    let document = store.export().map_err(|error| error.to_string())?;
+    std::fs::write(&path, format!("{document}\n")).map_err(|error| error.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(path.display().to_string())
+}
+
+/// Merges a backup file back into the vault (existing keys win).
+#[tauri::command(rename_all = "camelCase")]
+pub fn import_credentials(
+    state: State<'_, AppState>,
+    path: Option<String>,
+) -> Result<CredentialImportOutcome, String> {
+    let source = match path {
+        Some(path) if !path.trim().is_empty() => std::path::PathBuf::from(path),
+        _ => state
+            .inner
+            .data_dir
+            .join("backup")
+            .join(vektoris_core::portable::VAULT_EXPORT_FILE),
+    };
+    let document = std::fs::read_to_string(&source)
+        .map_err(|error| format!("could not read {}: {error}", source.display()))?;
+    let added = state
+        .inner
+        .vault
+        .import(&document)
+        .map_err(|error| error.to_string())?;
+    Ok(CredentialImportOutcome {
+        added,
+        source: source.display().to_string(),
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CredentialImportOutcome {
+    pub added: usize,
+    pub source: String,
 }

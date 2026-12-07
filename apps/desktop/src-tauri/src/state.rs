@@ -132,6 +132,9 @@ pub struct BootstrapPayload {
     pub provider_health: Vec<ProviderHealthRecord>,
     pub cli_connections: Vec<vektoris_core::CliConnection>,
     pub usage: Vec<vektoris_core::ProviderUsage>,
+    /// Where the encrypted vault and its plaintext backup live.
+    pub vault_path: String,
+    pub credentials_backup_path: String,
 }
 
 #[derive(Debug, Clone)]
@@ -178,6 +181,11 @@ pub struct Inner {
     pub chain: Mutex<ChainConfig>,
     pub patches: Mutex<PatchStore>,
     pub credentials: Arc<dyn CredentialStore>,
+    /// Secrets saved by older builds (OS keyring, or session memory on headless
+    /// machines). Read once during startup to feed the portable vault.
+    pub legacy_credentials: Arc<dyn CredentialStore>,
+    /// The same vault behind its concrete type, for export/import and adoption.
+    pub vault: Arc<vektoris_core::portable::PortableCredentialStore>,
     pub processes: Mutex<HashMap<String, PtyControl>>,
     pub cloud_requests: Mutex<HashMap<String, Arc<AtomicBool>>>,
     pub cli_runs: Mutex<HashMap<String, Arc<AtomicBool>>>,
@@ -209,11 +217,33 @@ impl AppState {
             .or_else(|_| SessionStore::open_in_memory())
             .expect("session store must open");
 
+        // The portable vault keeps every saved key across reinstalls and package
+        // format changes; the OS keyring is only read once to adopt older secrets.
+        let mut credentials_warning: Option<String> = None;
+        let vault = match vektoris_core::portable::PortableCredentialStore::open(&data_dir) {
+            Ok(store) => {
+                if store.is_damaged() {
+                    credentials_warning = Some("credentials.vault could not be opened on this machine; saved keys were ignored".to_string());
+                }
+                store
+            }
+            Err(error) => {
+                credentials_warning = Some(format!("credentials.vault is unavailable: {error}"));
+                vektoris_core::portable::PortableCredentialStore::open(
+                    &std::env::temp_dir().join("vektoris-fallback"),
+                )
+                .expect("fallback vault")
+            }
+        };
+
+        let vault = Arc::new(vault);
         let inner = Inner {
             chain: Mutex::new(load_chain(&data_dir)),
             workspace: Mutex::new(WorkspaceState::empty()),
             patches: Mutex::new(PatchStore::new()),
-            credentials: Arc::new(ResilientCredentialStore::new()),
+            credentials: vault.clone(),
+            legacy_credentials: Arc::new(ResilientCredentialStore::new()),
+            vault,
             processes: Mutex::new(HashMap::new()),
             cloud_requests: Mutex::new(HashMap::new()),
             cli_runs: Mutex::new(HashMap::new()),
@@ -231,6 +261,12 @@ impl AppState {
         let state = Self {
             inner: Arc::new(inner),
         };
+        if let Some(warning) = credentials_warning {
+            if let Ok(mut timeline) = state.lock_timeline() {
+                timeline.push(TimelineEntry::new("credentials", "warning", warning));
+            }
+        }
+        state.adopt_legacy_credentials();
         if let Ok(cwd) = std::env::current_dir() {
             if cwd.is_dir() && cwd.join(".git").exists() {
                 let _ = state.open_workspace(&cwd.to_string_lossy());
@@ -383,6 +419,14 @@ impl AppState {
             provider_health,
             cli_connections,
             usage,
+            vault_path: self.inner.vault.path().display().to_string(),
+            credentials_backup_path: self
+                .inner
+                .data_dir
+                .join("backup")
+                .join(vektoris_core::portable::VAULT_EXPORT_FILE)
+                .display()
+                .to_string(),
         })
     }
 
@@ -586,4 +630,45 @@ fn load_custom_providers(data_dir: &Path) -> Vec<serde_json::Value> {
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default()
+}
+
+/// Providers a legacy keyring / memory install may still hold secrets for.
+fn known_provider_ids(state: &AppState) -> Vec<String> {
+    let providers = state.providers();
+    providers
+        .iter()
+        .filter_map(|provider| provider["id"].as_str().map(ToOwned::to_owned))
+        .collect()
+}
+
+impl AppState {
+    /// Copies secrets saved by older builds (OS keyring / session memory) into the
+    /// portable vault, so upgrading never asks for every key again.
+    pub fn adopt_legacy_credentials(&self) {
+        let mut pairs = Vec::new();
+        for provider_id in known_provider_ids(self) {
+            if let Ok(Some(secret)) = self.inner.legacy_credentials.get(&provider_id) {
+                pairs.push((provider_id, secret));
+            }
+        }
+        if pairs.is_empty() {
+            return;
+        }
+        match self
+            .inner
+            .vault
+            .adopt(pairs.iter().map(|(id, secret)| (id, secret)))
+        {
+            Ok(added) if added > 0 => {
+                if let Ok(mut timeline) = self.lock_timeline() {
+                    timeline.push(TimelineEntry::new(
+                        "credentials",
+                        "info",
+                        format!("{added} saved key(s) migrated into credentials.vault"),
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
 }

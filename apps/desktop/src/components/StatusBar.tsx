@@ -6,6 +6,14 @@ interface StatusBarProps {
   storage: string;
 }
 
+/** Where the status bar names the project: the folder, like the Figma footer. */
+
+function sessionLabel(sessionId: string): string {
+  const digits = sessionId.replace(/\D/g, '');
+  if (digits.length >= 4) return digits.slice(-4);
+  return sessionId.slice(-4).padStart(4, '0');
+}
+
 export function StatusBar({
   providerConnected,
   branch,
@@ -14,20 +22,22 @@ export function StatusBar({
   storage,
 }: StatusBarProps) {
   return (
-    <footer className="status-bar mono">
-      <div className="status-left">
-        <span className={providerConnected ? 'accent-green' : 'muted'}>
-          ● {providerConnected ? 'Runtime local pronto' : 'Sem IA ativa'}
+    <footer className="status-bar">
+      <div className="status-left" title={gitStatus || branch}>
+        <span className="status-health">
+          <span className={`dot ${providerConnected ? 'dot-green' : 'dot-amber'}`} />
+          {providerConnected ? 'Ambiente local pronto' : 'Sem IA ativa'}
         </span>
-        <span className="muted">{branch || 'sem branch'}</span>
-        <span className="muted">{gitStatus ? `${gitStatus.split('\n').length} alterações` : 'limpo'}</span>
-        <span className="muted">UTF-8 / TypeScript</span>
+        <span className="mono status-code">UTF-8</span>
+        <span className="status-sep">/</span>
+        <span className="mono status-code">TypeScript</span>
       </div>
       <div className="status-right">
-        <span className="muted">Sessão {sessionId.slice(-8)}</span>
-        <span>Link LAN protegido</span>
-        <span className="muted">Credenciais: {storage}</span>
-        <span className="muted">Vektoris / Desktop</span>
+        <span>Sessão {sessionLabel(sessionId)}</span>
+        <span>Conexão LAN segura</span>
+        <span className="status-muted" title={`Credenciais: ${storage}`}>
+          Vektoris / Desktop
+        </span>
       </div>
     </footer>
   );

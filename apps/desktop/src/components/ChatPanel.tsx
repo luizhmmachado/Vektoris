@@ -155,11 +155,7 @@ export function ChatPanel({
             ) : null}
             <div className="chat-suggestions">
               {SUGGESTIONS.map((suggestion) => (
-                <button
-                  key={suggestion}
-                  type="button"
-                  onClick={() => onSuggestion(suggestion)}
-                >
+                <button key={suggestion} type="button" onClick={() => onSuggestion(suggestion)}>
                   {suggestion}
                 </button>
               ))}

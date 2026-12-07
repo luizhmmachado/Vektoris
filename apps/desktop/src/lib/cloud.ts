@@ -72,7 +72,8 @@ function randomRequestId(): string {
  */
 function createRustFetch(providerId: string): typeof fetch {
   return async (input, init) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const url =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     const headers: Record<string, string> = {};
     new Headers(init?.headers).forEach((value, name) => {
       headers[name] = value;
@@ -326,9 +327,7 @@ export async function runAgentTask(
     (entry) => entry.enabled && byId.has(entry.providerId),
   );
   if (options.preferredProviderId) {
-    const index = entries.findIndex(
-      (entry) => entry.providerId === options.preferredProviderId,
-    );
+    const index = entries.findIndex((entry) => entry.providerId === options.preferredProviderId);
     if (index > 0) {
       const [preferred] = entries.splice(index, 1);
       if (preferred) entries.unshift(preferred);
@@ -352,7 +351,8 @@ export async function runAgentTask(
     }
     const stored = configured.get(provider.id);
     let apiKey = rustHttp && provider.requiresApiKey ? KEY_SENTINEL : stored;
-    let accountId: string | undefined = rustHttp && provider.requiresAccountId ? ACCOUNT_SENTINEL : undefined;
+    let accountId: string | undefined =
+      rustHttp && provider.requiresAccountId ? ACCOUNT_SENTINEL : undefined;
     if (!rustHttp && provider.requiresAccountId && stored) {
       // The credential screen stores Account ID and token as "account:token".
       const separator = stored.indexOf(':');
@@ -386,7 +386,9 @@ export async function runAgentTask(
   const listedFiles = files.slice(0, MAX_LISTED_FILES);
   const chain = new FallbackChain(adapters.map((adapter) => adapter.id));
   const modelByProvider = Object.fromEntries(
-    entries.filter((entry) => entry.model).map((entry) => [entry.providerId, entry.model as string]),
+    entries
+      .filter((entry) => entry.model)
+      .map((entry) => [entry.providerId, entry.model as string]),
   );
   const history = options.history.flatMap((message) => {
     const converted = protocolMessage(message);
@@ -414,7 +416,9 @@ export async function runAgentTask(
   const health = new ProviderHealthRegistry();
   health.hydrate(persistedHealth(payload.providerHealth));
 
-  await api.setActiveChat(options.sessionId, options.prompt, adapters[0]?.id ?? null, null).catch(() => undefined);
+  await api
+    .setActiveChat(options.sessionId, options.prompt, adapters[0]?.id ?? null, null)
+    .catch(() => undefined);
 
   const orchestrator = new Orchestrator({
     adapters,

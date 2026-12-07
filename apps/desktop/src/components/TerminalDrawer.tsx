@@ -28,7 +28,16 @@ function stripAnsi(value: string): string {
 }
 
 export const TerminalDrawer = forwardRef(function TerminalDrawer(
-  { open, textOutput, processId, running, onClose, onInput, onResize, onCancel }: TerminalDrawerProps,
+  {
+    open,
+    textOutput,
+    processId,
+    running,
+    onClose,
+    onInput,
+    onResize,
+    onCancel,
+  }: TerminalDrawerProps,
   ref: Ref<TerminalHandle>,
 ) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -40,20 +49,24 @@ export const TerminalDrawer = forwardRef(function TerminalDrawer(
   onInputRef.current = onInput;
   onResizeRef.current = onResize;
 
-  useImperativeHandle(ref, () => ({
-    write: (data) => {
-      if (terminalRef.current) {
-        terminalRef.current.write(data);
-      } else {
-        pendingRef.current.push(data);
-      }
-    },
-    clear: () => {
-      pendingRef.current = [];
-      terminalRef.current?.clear();
-    },
-    focus: () => terminalRef.current?.focus(),
-  }), []);
+  useImperativeHandle(
+    ref,
+    () => ({
+      write: (data) => {
+        if (terminalRef.current) {
+          terminalRef.current.write(data);
+        } else {
+          pendingRef.current.push(data);
+        }
+      },
+      clear: () => {
+        pendingRef.current = [];
+        terminalRef.current?.clear();
+      },
+      focus: () => terminalRef.current?.focus(),
+    }),
+    [],
+  );
 
   const createdRef = useRef(false);
   const subscriptionsRef = useRef<(() => void) | null>(null);
@@ -116,9 +129,12 @@ export const TerminalDrawer = forwardRef(function TerminalDrawer(
     };
   }, [open]);
 
-  useEffect(() => () => {
-    subscriptionsRef.current?.();
-  }, []);
+  useEffect(
+    () => () => {
+      subscriptionsRef.current?.();
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!open) {
@@ -159,7 +175,12 @@ export const TerminalDrawer = forwardRef(function TerminalDrawer(
               Kill
             </button>
           ) : null}
-          <button type="button" className="icon-button" onClick={onClose} aria-label="Fechar terminal">
+          <button
+            type="button"
+            className="icon-button"
+            onClick={onClose}
+            aria-label="Fechar terminal"
+          >
             ✕
           </button>
         </div>
@@ -173,18 +194,39 @@ export const TerminalDrawer = forwardRef(function TerminalDrawer(
           {deviceCode ? (
             <div className="oauth-code-row">
               <code>{deviceCode}</code>
-              <button type="button" className="mini-button" onClick={() => void navigator.clipboard?.writeText(deviceCode)}>Copiar código</button>
+              <button
+                type="button"
+                className="mini-button"
+                onClick={() => void navigator.clipboard?.writeText(deviceCode)}
+              >
+                Copiar código
+              </button>
             </div>
           ) : null}
           {verificationUrl ? (
             <div className="oauth-code-row">
-              <a className="mono oauth-link" href={verificationUrl} target="_blank" rel="noreferrer">{verificationUrl}</a>
-              <button type="button" className="mini-button" onClick={() => void navigator.clipboard?.writeText(verificationUrl)}>Copiar link</button>
+              <a
+                className="mono oauth-link"
+                href={verificationUrl}
+                target="_blank"
+                rel="noreferrer"
+              >
+                {verificationUrl}
+              </a>
+              <button
+                type="button"
+                className="mini-button"
+                onClick={() => void navigator.clipboard?.writeText(verificationUrl)}
+              >
+                Copiar link
+              </button>
             </div>
           ) : (
             <span className="mono muted">Digite o código acima no fluxo de verificação.</span>
           )}
-          <span className="mono muted">Este terminal é interativo: use as setas e Enter diretamente nele.</span>
+          <span className="mono muted">
+            Este terminal é interativo: use as setas e Enter diretamente nele.
+          </span>
         </section>
       ) : null}
     </div>

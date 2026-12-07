@@ -1,10 +1,4 @@
-import type {
-  ChangeType,
-  DiffHunk,
-  DiffLine,
-  DiffLineType,
-  PatchRecord,
-} from './types';
+import type { ChangeType, DiffHunk, DiffLine, DiffLineType, PatchRecord } from './types';
 
 export interface ParsedFile {
   oldPath: string;
@@ -283,11 +277,7 @@ export interface StageMetadata {
  * Turns a raw diff into reviewable patch records. This mirrors the Rust
  * `PatchStore::stage_unified_diff` so browser and desktop parsing stay aligned.
  */
-export function stageDiff(
-  text: string,
-  metadata: StageMetadata,
-  startIndex = 1,
-): PatchRecord[] {
+export function stageDiff(text: string, metadata: StageMetadata, startIndex = 1): PatchRecord[] {
   const files = parseUnifiedDiff(text);
   const timestamp = new Date().toISOString();
   return files.map((file, fileIndex) => {

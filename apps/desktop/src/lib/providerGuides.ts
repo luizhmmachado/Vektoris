@@ -212,7 +212,8 @@ export const CUSTOM_PROVIDER_EXAMPLES: CustomProviderExample[] = [
   {
     id: 'claude',
     title: 'Anthropic Claude',
-    description: 'Claude via API oficial da Anthropic. É pago, mas costuma ser um bom fallback de qualidade.',
+    description:
+      'Claude via API oficial da Anthropic. É pago, mas costuma ser um bom fallback de qualidade.',
     displayName: 'Anthropic Claude',
     providerType: 'anthropic',
     baseUrl: 'https://api.anthropic.com/v1',

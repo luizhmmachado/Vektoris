@@ -119,7 +119,9 @@ describe('runAgentTask', () => {
       status: 200,
       body: {
         model: 'test-model',
-        choices: [{ message: { role: 'assistant', content: 'ok from cloudflare' }, finish_reason: 'stop' }],
+        choices: [
+          { message: { role: 'assistant', content: 'ok from cloudflare' }, finish_reason: 'stop' },
+        ],
       },
     }));
     api.getCredential.mockResolvedValueOnce('acct_123:cf-token');
@@ -135,7 +137,10 @@ describe('runAgentTask', () => {
       ...input,
     }));
     const cloudflare = {
-      ...provider('cloudflare-test', `${server.baseUrl.replace(/\/v1$/, '')}/accounts/{accountId}/ai/v1`),
+      ...provider(
+        'cloudflare-test',
+        `${server.baseUrl.replace(/\/v1$/, '')}/accounts/{accountId}/ai/v1`,
+      ),
       requiresApiKey: true,
       requiresAccountId: true,
     };

@@ -103,7 +103,9 @@ export function App() {
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [session, setSession] = useState<ChatSessionDetail | null>(null);
   const [streaming, setStreaming] = useState<{ text: string; providerId: string } | null>(null);
-  const [centerView, setCenterView] = useState<'chat' | 'review'>('chat');
+  // The review screen is the default surface (Figma frame); the conversation opens
+  // on demand and closes back into review.
+  const [centerView, setCenterView] = useState<'chat' | 'review'>('review');
   const creatingSessionRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const sendRef = useRef<(prompt: string, sessionId?: string) => void>(() => undefined);
@@ -387,7 +389,6 @@ export function App() {
   const patches = payload?.patches ?? [];
   const stats = useMemo(() => summarizePatches(patches), [patches]);
   const patch = useMemo(() => findPatch(patches, selectedId), [patches, selectedId]);
-  const selectedIndex = patch ? patches.findIndex((item) => item.id === patch.id) : 0;
 
   const credentials = payload?.credentials ?? [];
   const chain = payload?.chain ?? { entries: [] };
@@ -479,17 +480,6 @@ export function App() {
     });
   };
 
-  const handleApproveAll = () => {
-    void runAction(async () => {
-      for (const item of patches) {
-        if (item.status === 'pending' && !item.appliedAt) {
-          await api.decidePatch(item.id, 'approve');
-        }
-      }
-      setToast({ kind: 'success', message: 'Todos os arquivos pendentes foram aprovados' });
-    });
-  };
-
   const handleSaveChain = (next: Parameters<typeof api.saveChain>[0]) => {
     void runAction(async () => {
       await api.saveChain(next);
@@ -531,15 +521,13 @@ export function App() {
     });
   };
 
-  const handleSelectSession = (sessionId: string) => {
+  const handleSelectSession = useCallback((sessionId: string) => {
     setActiveSessionId(sessionId);
     setCenterView('chat');
-  };
+  }, []);
 
-  const handleNewSession = () => {
-    if (!payload) {
-      return;
-    }
+  const handleNewSession = useCallback(() => {
+    if (!payload) return;
     void api
       .createChatSession(payload.workspace.root ?? '')
       .then((detail) => {
@@ -550,25 +538,30 @@ export function App() {
         setToast({ kind: 'info', message: 'Nova conversa criada' });
       })
       .catch(handleProcessError);
-  };
+  }, [payload]);
 
-  const handleDeleteSession = (sessionId: string) => {
-    if (!window.confirm('Excluir esta conversa e todo o histórico dela?')) {
-      return;
-    }
-    void api
-      .deleteChatSession(sessionId)
-      .then(() => {
-        const remaining = sessions.filter((item) => item.id !== sessionId);
-        setSessions(remaining);
-        if (activeSessionId === sessionId) {
-          setActiveSessionId(remaining[0]?.id ?? null);
-          setSession(null);
-        }
-        setToast({ kind: 'info', message: 'Conversa excluída' });
-      })
-      .catch(handleProcessError);
-  };
+  const handleDeleteSession = useCallback(
+    (sessionId: string) => {
+      if (!window.confirm('Excluir esta conversa e todo o histórico dela?')) {
+        return;
+      }
+      void api
+        .deleteChatSession(sessionId)
+        .then(() => {
+          setSessions((current) => {
+            const remaining = current.filter((item) => item.id !== sessionId);
+            if (activeSessionId === sessionId) {
+              setActiveSessionId(remaining[0]?.id ?? null);
+              setSession(null);
+            }
+            return remaining;
+          });
+          setToast({ kind: 'info', message: 'Conversa excluída' });
+        })
+        .catch(handleProcessError);
+    },
+    [activeSessionId],
+  );
 
   const sendPrompt = async (rawPrompt: string, requestedSessionId?: string) => {
     const prompt = rawPrompt.trim();
@@ -796,90 +789,55 @@ export function App() {
           onPickFolder={() => void handleOpenWorkspace()}
         />
       ) : (
-        <main className="workspace-grid">
+        <main className="review-grid">
           <div className="left-column">
             <StagedChanges
               patches={patches}
               selectedId={patch?.id ?? null}
               onSelect={setSelectedId}
-              onApproveAll={handleApproveAll}
             />
             <AgentTelemetry
               timeline={payload.timeline}
+              taskId={payload.workspace.task.id}
               running={running || (isTauri() && payload.workspace.task.status === 'running')}
               onOpenTerminal={() => setTerminalOpen(true)}
             />
           </div>
 
           <div className="center-column">
-            <div className="center-tabs" role="tablist">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={centerView === 'chat'}
-                className={centerView === 'chat' ? 'center-tab is-active' : 'center-tab'}
-                onClick={() => setCenterView('chat')}
-              >
-                Prompt
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={centerView === 'review'}
-                className={centerView === 'review' ? 'center-tab is-active' : 'center-tab'}
-                onClick={() => setCenterView('review')}
-              >
-                Revisão
-                <span className="center-tab-count">{patches.length}</span>
-              </button>
-            </div>
-            {centerView === 'chat' ? (
-              <ChatPanel
-                sessions={sessions}
-                activeSessionId={activeSessionId}
-                session={session}
-                providers={payload.providers}
-                streaming={streaming}
-                busy={Boolean(streaming)}
-                hasWorkspace={Boolean(payload.workspace.root)}
-                onSelectSession={handleSelectSession}
-                onNewSession={handleNewSession}
-                onDeleteSession={handleDeleteSession}
-                onOpenSettings={() => {
-                  setSettingsTab(
-                    credentials.some((item) => item.configured) ? 'providers' : 'guide',
-                  );
-                  setSettingsOpen(true);
-                }}
-                onSuggestion={(suggestion) => {
-                  void sendPrompt(suggestion);
-                }}
-                onAbort={handleCancel}
-              />
-            ) : (
-              <DiffReview
-                patch={patch}
-                selectedIndex={selectedIndex}
-                total={patches.length}
-                viewMode={viewMode}
-                busy={busy}
-                onViewMode={setViewMode}
-                onHunkDecision={handleHunkDecision}
-                onPatchDecision={handlePatchDecision}
-                onApply={handleApply}
-                onRequestEdit={() => {
-                  if (patch) {
-                    setCommand(`Ajuste em ${patch.filePath}: `);
-                    setCenterView('chat');
-                  }
-                }}
-                onNavigate={(direction) => {
-                  if (patch) {
-                    setSelectedId(nextPatchId(patches, patch.id, direction));
-                  }
-                }}
-              />
-            )}
+            <DiffReview
+              patch={patch}
+              total={patches.length}
+              viewMode={viewMode}
+              busy={busy}
+              onViewMode={setViewMode}
+              onHunkDecision={handleHunkDecision}
+              onPatchDecision={handlePatchDecision}
+              onApply={handleApply}
+              onRequestEdit={() => {
+                if (patch) {
+                  setCommand(`Ajuste em ${patch.filePath}: `);
+                  setCenterView('chat');
+                }
+              }}
+              onNavigate={(direction) => {
+                if (patch) {
+                  setSelectedId(nextPatchId(patches, patch.id, direction));
+                }
+              }}
+            />
+
+            <CommandBar
+              value={command}
+              mode={mode}
+              running={running}
+              busy={busy}
+              sessionId={activeSessionId ?? payload.sessionId}
+              onChange={setCommand}
+              onModeChange={setMode}
+              onSend={handleSendCommand}
+              onCancel={handleCancel}
+            />
           </div>
 
           <Inspector
@@ -895,20 +853,6 @@ export function App() {
           />
         </main>
       )}
-
-      {hasWorkspace ? (
-        <CommandBar
-          value={command}
-          mode={mode}
-          running={running}
-          busy={busy}
-          sessionId={activeSessionId ?? payload.sessionId}
-          onChange={setCommand}
-          onModeChange={setMode}
-          onSend={handleSendCommand}
-          onCancel={handleCancel}
-        />
-      ) : null}
 
       {hasWorkspace ? (
         <StatusBar
@@ -973,6 +917,42 @@ export function App() {
           void refreshUsage();
         }}
       />
+
+      {centerView === 'chat' && hasWorkspace ? (
+        <div className="chat-overlay">
+          <div className="chat-shell">
+            <div className="chat-head">
+              <div>
+                <span className="section-eyebrow">Conversa</span>
+                <h2>Prompt e resposta</h2>
+              </div>
+              <button type="button" className="bar-button" onClick={() => setCenterView('review')}>
+                Voltar para revisão
+              </button>
+            </div>
+            <ChatPanel
+              sessions={sessions}
+              activeSessionId={activeSessionId}
+              session={session}
+              providers={payload.providers}
+              streaming={streaming}
+              busy={Boolean(streaming)}
+              hasWorkspace={Boolean(payload.workspace.root)}
+              onSelectSession={handleSelectSession}
+              onNewSession={handleNewSession}
+              onDeleteSession={handleDeleteSession}
+              onOpenSettings={() => {
+                setSettingsTab(credentials.some((item) => item.configured) ? 'providers' : 'guide');
+                setSettingsOpen(true);
+              }}
+              onSuggestion={(suggestion) => {
+                void sendPrompt(suggestion);
+              }}
+              onAbort={handleCancel}
+            />
+          </div>
+        </div>
+      ) : null}
 
       {toast ? <div className={`toast toast-${toast.kind} mono`}>{toast.message}</div> : null}
     </div>

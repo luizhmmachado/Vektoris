@@ -82,9 +82,7 @@ describe('stageDiff', () => {
     expect(patches).toHaveLength(2);
     expect(patches[0]?.id).toBe('patch_1');
     expect(patches[0]?.hunks[0]?.id).toBe('patch_1_hunk_0');
-    expect(patches[0]?.hunkDecisions).toEqual([
-      { hunkId: 'patch_1_hunk_0', decision: 'pending' },
-    ]);
+    expect(patches[0]?.hunkDecisions).toEqual([{ hunkId: 'patch_1_hunk_0', decision: 'pending' }]);
     expect(patches[0]?.providerId).toBe('openrouter');
     expect(patches[0]?.taskId).toBe('0042');
     expect(patches[1]?.id).toBe('patch_2');

@@ -10,19 +10,21 @@ interface InspectorProps {
   onOpenSettings: () => void;
 }
 
-function decisionLabel(patch: PatchRecord | null): string {
-  if (!patch) return 'Aguardando decisão';
-  if (patch.appliedAt) return 'Aplicado ao workspace';
-  if (patch.status === 'approved') return 'Pronto para aplicar';
-  if (patch.status === 'denied') return 'Recusado';
-  return 'Aguardando decisão';
+function decisionFor(patch: PatchRecord | null): { label: string; tone: string } {
+  if (!patch) return { label: 'Aguardando decisão', tone: 'is-pending' };
+  if (patch.appliedAt) return { label: 'Aplicado ao workspace', tone: 'is-done' };
+  if (patch.status === 'approved') return { label: 'Pronto para aplicar', tone: 'is-approved' };
+  if (patch.status === 'denied') return { label: 'Recusado', tone: 'is-denied' };
+  return { label: 'Aguardando decisão', tone: 'is-pending' };
 }
 
-function decisionTone(patch: PatchRecord | null): string {
-  if (!patch) return 'tone-amber';
-  if (patch.appliedAt || patch.status === 'approved') return 'tone-green';
-  if (patch.status === 'denied') return 'tone-red';
-  return 'tone-amber';
+function InspectorRow({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="inspect-row">
+      <span className="inspect-label">{label}</span>
+      <span className="inspect-value">{children}</span>
+    </div>
+  );
 }
 
 export function Inspector({
@@ -35,109 +37,86 @@ export function Inspector({
 }: InspectorProps) {
   const activeProvider = providers.find((provider) => provider.id === workspace.task.providerId);
   const enabledProviders = chain.entries.filter((entry) => entry.enabled).length;
+  const decision = decisionFor(patch);
+  const model = workspace.task.model ?? 'automático';
+  const retained = workspace.task.contextLimit
+    ? Math.round((workspace.task.contextUsed / workspace.task.contextLimit) * 100)
+    : 0;
 
   return (
-    <aside className="panel inspector-panel">
-      <div className="panel-heading">
-        <div>
-          <span className="mono eyebrow">REVISÃO</span>
-          <h2>Detalhes da revisão</h2>
-        </div>
-        <span className="badge mono">{stats.total}</span>
+    <aside className="inspector-panel">
+      <div className="inspector-heading">
+        <span className="section-eyebrow wide">Arquivo selecionado</span>
+        <h2>Detalhes da revisão</h2>
       </div>
+      <div className="hairline" />
 
-      <div className="inspector-scroll">
-        <section className="inspect-block">
-          <span className="mono eyebrow">DECISÃO</span>
-          <div className={`decision-line ${decisionTone(patch)}`}>
-            <span className="decision-dot" />
-            <span className="mono">{decisionLabel(patch)}</span>
-          </div>
-        </section>
+      <section className="inspect-block">
+        <h3 className="inspect-title">Decisão</h3>
+        <span className={`decision-badge ${decision.tone}`}>{decision.label}</span>
+        <InspectorRow label="Escopo">Arquivo</InspectorRow>
+        <InspectorRow label="Trechos">
+          <span className="mono">{patch?.hunks.length ?? 0}</span>
+        </InspectorRow>
+        <InspectorRow label="Linhas alteradas">
+          <span className="mono">
+            +{patch?.additions ?? 0} / −{patch?.deletions ?? 0}
+          </span>
+        </InspectorRow>
+      </section>
+      <div className="hairline" />
 
-        <section className="inspect-block">
-          <span className="mono eyebrow">ESCOPO</span>
-          <dl className="inspect-grid">
-            <div>
-              <dt>Arquivo</dt>
-              <dd className="mono">{patch ? patch.filePath.split('/').pop() : '—'}</dd>
-            </div>
-            <div>
-              <dt>Trechos</dt>
-              <dd className="mono">{patch?.hunks.length ?? 0}</dd>
-            </div>
-            <div>
-              <dt>Linhas</dt>
-              <dd className="mono">
-                <span className="add">+{patch?.additions ?? 0}</span> /{' '}
-                <span className="del">−{patch?.deletions ?? 0}</span>
-              </dd>
-            </div>
-            <div>
-              <dt>Aplicados</dt>
-              <dd className="mono">{stats.applied}</dd>
-            </div>
-          </dl>
-        </section>
-
-        <section className="inspect-block">
-          <span className="mono eyebrow">MODELO EM USO</span>
-          <strong className="mono inspect-strong">
-            {activeProvider?.displayName ?? 'Nenhuma IA conectada'}
+      <section className="inspect-block">
+        <h3 className="inspect-title">Modelo em uso</h3>
+        <span className="inspect-model-row">
+          <span className="mono inspect-model">
+            {activeProvider?.displayName ?? 'Nenhuma IA conectada'} / {model}
+          </span>
+        </span>
+        <InspectorRow label="Seleção">Automática</InspectorRow>
+        <InspectorRow label="Contexto retomado">
+          <span className="mono accent-green">{retained}%</span>
+        </InspectorRow>
+        <div className="inspect-note">
+          <strong>
+            {enabledProviders} provedor{enabledProviders === 1 ? '' : 'es'} na cadeia
           </strong>
-          <span className="mono inspect-model">{workspace.task.model ?? 'automático'}</span>
-          <dl className="inspect-grid">
-            <div>
-              <dt>Modo</dt>
-              <dd className="mono">Cadeia automática</dd>
-            </div>
-            <div>
-              <dt>Reserva</dt>
-              <dd className="mono">{enabledProviders} ativas</dd>
-            </div>
-          </dl>
-          <p className="inspect-note">
-            Se a cota da IA atual acabar, o contexto é resumido e a próxima da cadeia assume
-            sem você perder a tarefa.
-          </p>
-          <button type="button" className="ghost-button full" onClick={onOpenSettings}>
-            Gerenciar IAs
-          </button>
-        </section>
+          <p>Se a cota da IA atual acabar, a próxima assume a tarefa sem perder o contexto.</p>
+        </div>
+      </section>
+      <div className="hairline" />
 
-        <section className="inspect-block">
-          <span className="mono eyebrow">APLICAÇÃO DAS MUDANÇAS</span>
-          <strong className="inspect-strong">Aprovação manual</strong>
-          <p className="inspect-note">
-            O diff fica no shadow worktree. Nada é escrito no projeto até você aprovar o arquivo
-            ou um trecho específico.
-          </p>
-          <div className="policy-meter">
-            <span className="mono">Shadow worktree</span>
-            <span className="mono accent-green">isolado</span>
-          </div>
-        </section>
+      <section className="inspect-block">
+        <h3 className="inspect-title">Aplicação das mudanças</h3>
+        <span className="approval-gate">
+          <span className="dot dot-green" />
+          Aprovação manual
+        </span>
+        <p className="inspect-copy">
+          Aprovar e aplicar grava as mudanças. Recusar mantém o arquivo como está.
+        </p>
+        <button type="button" className="ghost-button full" onClick={onOpenSettings}>
+          Gerenciar IAs
+        </button>
+      </section>
+      <div className="hairline" />
 
-        <section className="inspect-block inspect-shortcuts">
-          <span className="mono eyebrow">ATALHOS</span>
-          <div className="shortcut-row">
-            <span>Recusar</span>
-            <kbd>Esc</kbd>
-          </div>
-          <div className="shortcut-row">
-            <span>Aprovar e aplicar</span>
-            <kbd>⌘ ↵</kbd>
-          </div>
-          <div className="shortcut-row">
-            <span>Arquivo anterior / próximo</span>
-            <kbd>↑ ↓</kbd>
-          </div>
-          <div className="shortcut-row">
-            <span>Enviar prompt</span>
-            <kbd>⌘ ↵</kbd>
-          </div>
-        </section>
-      </div>
+      <section className="inspect-block shortcuts">
+        <span className="mono shortcuts-title">SHORTCUTS</span>
+        <div className="shortcut-row">
+          <span>Deny</span>
+          <kbd>Esc</kbd>
+        </div>
+        <div className="shortcut-row">
+          <span>Approve & write</span>
+          <kbd>⌘ ↵</kbd>
+        </div>
+        <div className="shortcut-row">
+          <span>Send prompt</span>
+          <kbd>⌘ ↵</kbd>
+        </div>
+        <span className="sr-only">{stats.total} arquivos no total</span>
+      </section>
     </aside>
   );
 }

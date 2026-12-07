@@ -5,7 +5,6 @@ interface StagedChangesProps {
   patches: PatchRecord[];
   selectedId: string | null;
   onSelect: (patchId: string) => void;
-  onApproveAll: () => void;
 }
 
 function statusText(patch: PatchRecord): string {
@@ -20,81 +19,86 @@ function statusText(patch: PatchRecord): string {
   }
 }
 
-function kindLabel(patch: PatchRecord): string {
-  switch (patch.changeType) {
-    case 'added':
-      return 'A';
-    case 'deleted':
-      return 'D';
-    case 'renamed':
-      return 'R';
-    default:
-      return 'M';
-  }
+function statusDot(patch: PatchRecord): string {
+  if (patch.appliedAt) return 'dot-green';
+  if (patch.status === 'approved') return 'dot-green';
+  if (patch.status === 'denied') return 'dot-red';
+  return 'dot-amber';
 }
 
-export function StagedChanges({
-  patches,
-  selectedId,
-  onSelect,
-  onApproveAll,
-}: StagedChangesProps) {
+function FileGlyph({ selected }: { selected: boolean }) {
+  return (
+    <svg
+      className={`staged-glyph ${selected ? 'is-selected' : ''}`}
+      viewBox="0 0 15 15"
+      width="15"
+      height="15"
+      aria-hidden="true"
+    >
+      <path
+        d="M3.5 1.5h5.2l3 3v9h-8.2z"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+      />
+      <path d="M8.6 1.6v3.1h3" fill="none" stroke="currentColor" strokeWidth="1.6" />
+    </svg>
+  );
+}
+
+export function StagedChanges({ patches, selectedId, onSelect }: StagedChangesProps) {
   const pending = patches.filter((patch) => patch.status === 'pending' && !patch.appliedAt).length;
   const approved = patches.filter((patch) => patch.status === 'approved' || patch.appliedAt).length;
 
   return (
-    <section className="panel staged-panel">
-      <div className="panel-heading">
-        <div>
-          <span className="mono eyebrow">ARQUIVOS</span>
+    <section className="staged-panel">
+      <div className="staged-heading">
+        <span className="section-eyebrow">
+          {pending} pendentes · {approved} aprovado{approved === 1 ? '' : 's'}
+        </span>
+        <div className="staged-title-row">
           <h2>Arquivos alterados</h2>
-          <span className="panel-sub mono">
-            {pending} pendentes · {approved} aprovados
+          <span className="count-chip">
+            {patches.length} arquivo{patches.length === 1 ? '' : 's'}
           </span>
         </div>
-        <span className="badge mono">{patches.length} arquivos</span>
       </div>
 
       <div className="staged-list">
-        {patches.map((patch) => (
-          <button
-            type="button"
-            key={patch.id}
-            className={`staged-item ${selectedId === patch.id ? 'is-selected' : ''}`}
-            onClick={() => onSelect(patch.id)}
-          >
-            <span className={`file-kind file-kind-${patch.changeType}`} aria-hidden="true">
-              {kindLabel(patch)}
-            </span>
-            <span className="staged-file">
-              <span className="mono file-path">{patch.filePath}</span>
-              <span className="mono staged-sub">
-                {patchLabel(patch)} · {patch.hunks.length} trecho{patch.hunks.length === 1 ? '' : 's'}
+        {patches.map((patch) => {
+          const selected = selectedId === patch.id;
+          return (
+            <button
+              type="button"
+              key={patch.id}
+              className={`staged-item ${selected ? 'is-selected' : ''}`}
+              onClick={() => onSelect(patch.id)}
+              title={patchLabel(patch)}
+            >
+              <FileGlyph selected={selected} />
+              <span className="staged-file">
+                <span className="mono staged-path">{patch.filePath}</span>
+                <span className="staged-meta">
+                  <span className="staged-delta mono">
+                    <span className="add">+{patch.additions}</span>
+                    <span className="del">−{patch.deletions}</span>
+                  </span>
+                  <span className="staged-state">
+                    <span className={`dot ${statusDot(patch)}`} />
+                    {statusText(patch)}
+                  </span>
+                </span>
               </span>
-            </span>
-            <span className="staged-delta mono">
-              <span className="add">+{patch.additions}</span>
-              <span className="del">−{patch.deletions}</span>
-            </span>
-            <span className={`mono staged-status status-text-${patch.status}`}>
-              <span className={`file-status file-status-${patch.appliedAt ? 'applied' : patch.status}`} />
-              {statusText(patch)}
-            </span>
-          </button>
-        ))}
+            </button>
+          );
+        })}
         {patches.length === 0 ? (
           <div className="empty-state">
             <span className="mono">Nenhuma alteração preparada.</span>
             <p>Envie um prompt e aprove o diff gerado no shadow worktree.</p>
           </div>
         ) : null}
-      </div>
-
-      <div className="panel-footer">
-        <button type="button" className="ghost-button" onClick={onApproveAll}>
-          Aprovar todos
-        </button>
-        <span className="mono muted">Shadow worktree</span>
       </div>
     </section>
   );

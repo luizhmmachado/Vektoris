@@ -12,6 +12,12 @@ interface CommandBarProps {
   onCancel: () => void;
 }
 
+function sessionLabel(sessionId: string): string {
+  const digits = sessionId.replace(/\D/g, '');
+  if (digits.length >= 4) return digits.slice(-4);
+  return sessionId.slice(-4).padStart(4, '0');
+}
+
 export function CommandBar({
   value,
   mode,
@@ -27,46 +33,74 @@ export function CommandBar({
 
   return (
     <form
-      className="command-bar"
+      className="prompt-panel"
       onSubmit={(event) => {
         event.preventDefault();
         onSend();
       }}
     >
-      <div className="command-label">
-        <span className="mono eyebrow">ENVIAR OUTRO PROMPT</span>
-        <span className="mono command-session">SESSÃO {sessionId.slice(-8)}</span>
+      <div className="prompt-heading">
+        <h2>Enviar outro prompt</h2>
+        <span className="prompt-session">Sessão {sessionLabel(sessionId)}</span>
       </div>
 
-      <div className="command-input">
+      <div className="prompt-field">
+        <span className="prompt-glyph" aria-hidden="true">
+          <svg viewBox="0 0 15 15" width="15" height="15">
+            <path
+              d="M2.5 3.5 7 7.5 2.5 11.5M8 11.5h4.5"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </span>
         <input
           type="text"
           value={value}
-          placeholder="Descreva a mudança que você quer fazer…"
+          placeholder="Descreva o próximo ajuste…"
           onChange={handleChange}
           aria-label="Prompt para a IA"
         />
-      </div>
 
-      <div className="command-tools">
-        <label className="mode-select mono">
-          <span className="sr-only">Modo de roteamento</span>
-          <select
-            value={mode}
-            onChange={(event) => onModeChange(event.target.value === 'pinned' ? 'pinned' : 'auto')}
+        <div className="mode-switch" role="group" aria-label="Modo de roteamento">
+          <button
+            type="button"
+            className={mode === 'auto' ? 'mode-option is-active' : 'mode-option'}
+            aria-pressed={mode === 'auto'}
+            onClick={() => onModeChange('auto')}
           >
-            <option value="auto">Automático</option>
-            <option value="pinned">Modelo fixo</option>
-          </select>
-        </label>
+            Automático
+          </button>
+          <button
+            type="button"
+            className={mode === 'pinned' ? 'mode-option is-active' : 'mode-option'}
+            aria-pressed={mode === 'pinned'}
+            onClick={() => onModeChange('pinned')}
+          >
+            Modelo fixo
+          </button>
+        </div>
 
         {running || busy ? (
-          <button type="button" className="action-button action-neutral command-stop" onClick={onCancel}>
+          <button type="button" className="send-button send-stop" onClick={onCancel}>
             Parar
           </button>
         ) : (
-          <button type="submit" className="action-button action-send" disabled={busy || !value.trim()}>
-            Enviar prompt <kbd>⌘↵</kbd>
+          <button type="submit" className="send-button" disabled={busy || !value.trim()}>
+            Enviar prompt
+            <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
+              <path
+                d="M2.5 6h7M6.5 3l3 3-3 3"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
           </button>
         )}
       </div>

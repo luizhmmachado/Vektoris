@@ -30,7 +30,9 @@ describe('desktop notifications', () => {
   });
 
   it('strips code fences and markdown from the notification preview', () => {
-    const preview = notificationPreview('## Resumo\n\nUse `pnpm test`.\n\n```ts\nconst x = 1;\n```');
+    const preview = notificationPreview(
+      '## Resumo\n\nUse `pnpm test`.\n\n```ts\nconst x = 1;\n```',
+    );
     expect(preview).toBe('Resumo Use pnpm test. [código]');
   });
 

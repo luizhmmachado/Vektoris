@@ -1,10 +1,4 @@
-import type {
-  Decision,
-  HunkDecision,
-  HunkDecisionEntry,
-  PatchRecord,
-  PatchStatus,
-} from './types';
+import type { Decision, HunkDecision, HunkDecisionEntry, PatchRecord, PatchStatus } from './types';
 
 export function decisionFor(patch: PatchRecord, hunkId: string): HunkDecision {
   return patch.hunkDecisions.find((entry) => entry.hunkId === hunkId)?.decision ?? 'pending';
@@ -68,7 +62,9 @@ export function withPatchDecision(
     ...patch,
     status,
     hunkDecisions,
-    ...(status === 'denied' && reason ? { rejectionReason: reason } : { rejectionReason: undefined }),
+    ...(status === 'denied' && reason
+      ? { rejectionReason: reason }
+      : { rejectionReason: undefined }),
   };
 }
 

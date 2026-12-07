@@ -48,7 +48,7 @@ describe('ChatPanel', () => {
     const markup = renderToStaticMarkup(
       <ChatPanel
         sessions={[session]}
-        activeSessionId='s1'
+        activeSessionId="s1"
         session={session}
         providers={[]}
         streaming={null}
@@ -94,7 +94,7 @@ describe('ChatPanel', () => {
     const markup = renderToStaticMarkup(
       <ChatPanel
         sessions={[session]}
-        activeSessionId='s1'
+        activeSessionId="s1"
         session={session}
         providers={[]}
         streaming={{ text: 'parcial', providerId: 'groq' }}

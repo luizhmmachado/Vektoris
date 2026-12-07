@@ -75,7 +75,10 @@ export function WelcomeScreen({
             <span className="next-step-dot" aria-hidden="true" />
             <div>
               <strong>Próxima etapa</strong>
-              <p>Depois de abrir, descreva a mudança e envie o primeiro prompt para as IAs conectadas.</p>
+              <p>
+                Depois de abrir, descreva a mudança e envie o primeiro prompt para as IAs
+                conectadas.
+              </p>
             </div>
           </div>
         </section>

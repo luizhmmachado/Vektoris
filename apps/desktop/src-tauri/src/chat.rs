@@ -230,6 +230,9 @@ pub async fn run_cli_agent(
             std::env::var("VEKTORIS_OPENCODE_BIN").unwrap_or_else(|_| "opencode".into())
         }
         "codex-cli" => std::env::var("VEKTORIS_CODEX_BIN").unwrap_or_else(|_| "codex".into()),
+        "copilot-cli" => {
+            std::env::var("VEKTORIS_COPILOT_BIN").unwrap_or_else(|_| "copilot".into())
+        }
         _ => return Err(format!("provider is not a CLI agent: {provider_id}")),
     };
     let mut spec = CliSpec::new(provider_id.clone(), command);

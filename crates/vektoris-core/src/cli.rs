@@ -321,6 +321,7 @@ fn missing_command_error(spec: &CliSpec) -> CoreError {
     let env_hint = match spec.provider_id.as_str() {
         "opencode-cli" => " or set VEKTORIS_OPENCODE_BIN",
         "codex-cli" => " or set VEKTORIS_CODEX_BIN",
+        "copilot-cli" => " or set VEKTORIS_COPILOT_BIN",
         _ => "",
     };
     CoreError::Cli(format!(
@@ -382,6 +383,25 @@ pub fn run_spec(
             }
             spec.arg(prompt)
         }
+        "copilot-cli" => {
+            // `-p` runs one prompt non-interactively; JSONL keeps stdout parseable and
+            // `--silent` drops the progress banner. Tool approvals cannot be answered in
+            // this mode, so the shadow worktree runs with tools pre-authorized.
+            let command =
+                std::env::var("VEKTORIS_COPILOT_BIN").unwrap_or_else(|_| "copilot".into());
+            let mut spec = CliSpec::new("copilot-cli", command)
+                .arg("--output-format")
+                .arg("json");
+            if let Some(model) = model.filter(|value| !value.trim().is_empty()) {
+                spec = spec.arg("--model").arg(model);
+            }
+            spec.arg("--silent")
+                .arg("--allow-all-tools")
+                // No human is watching, so clarifying questions would stall the run.
+                .arg("--no-ask-user")
+                .arg("-p")
+                .arg(prompt)
+        }
         other => {
             return Err(CoreError::Cli(format!(
                 "provider {other} is not a CLI agent"
@@ -409,6 +429,14 @@ pub fn login_spec(provider_id: &str) -> CoreResult<CliSpec> {
             Ok(CliSpec::new("codex-cli", command)
                 .arg("login")
                 .arg("--device-auth"))
+        }
+        "copilot-cli" => {
+            let command =
+                std::env::var("VEKTORIS_COPILOT_BIN").unwrap_or_else(|_| "copilot".into());
+            // Device code also works over SSH and in headless terminals.
+            Ok(CliSpec::new("copilot-cli", command)
+                .arg("login")
+                .arg("--device-code"))
         }
         other => Err(CoreError::Cli(format!(
             "provider {other} is not a CLI agent"
@@ -736,6 +764,24 @@ mod tests {
         assert_eq!(codex.args, vec!["exec", "--json", "fix it"]);
         assert_eq!(codex.cwd, Some(PathBuf::from("/tmp")));
 
+        let copilot =
+            run_spec("copilot-cli", "fix it", Some("gpt-5.3-codex"), None).expect("copilot");
+        assert_eq!(copilot.command, "copilot");
+        assert_eq!(
+            copilot.args,
+            vec![
+                "--output-format",
+                "json",
+                "--model",
+                "gpt-5.3-codex",
+                "--silent",
+                "--allow-all-tools",
+                "--no-ask-user",
+                "-p",
+                "fix it"
+            ]
+        );
+
         assert!(run_spec("groq", "x", None, None).is_err());
     }
 
@@ -748,6 +794,10 @@ mod tests {
         assert_eq!(
             login_spec("codex-cli").expect("codex").args,
             vec!["login", "--device-auth"]
+        );
+        assert_eq!(
+            login_spec("copilot-cli").expect("copilot").args,
+            vec!["login", "--device-code"]
         );
     }
 

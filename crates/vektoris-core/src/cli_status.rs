@@ -30,6 +30,9 @@ pub enum CliConnectionSource {
 pub struct CliConnection {
     pub provider_id: String,
     pub connected: bool,
+    /// The CLI binary answered a cheap probe (`--version`); without it a stored login
+    /// cannot be used, so the drawer offers the install step instead of the OAuth one.
+    pub installed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -43,6 +46,7 @@ impl CliConnection {
         Self {
             provider_id: provider_id.to_string(),
             connected: false,
+            installed: false,
             account: None,
             source: None,
             detail,
@@ -53,6 +57,7 @@ impl CliConnection {
         Self {
             provider_id: provider_id.to_string(),
             connected: true,
+            installed: true,
             account: Some(account),
             source: Some(source),
             detail: None,
@@ -61,7 +66,7 @@ impl CliConnection {
 }
 
 /// Providers whose login can be checked from this process.
-pub const CLI_PROVIDER_IDS: [&str; 2] = ["opencode-cli", "codex-cli"];
+pub const CLI_PROVIDER_IDS: [&str; 3] = ["opencode-cli", "codex-cli", "copilot-cli"];
 
 pub fn cli_status_spec(provider_id: &str) -> Option<CliSpec> {
     let login = login_spec(provider_id).ok()?;
@@ -69,6 +74,9 @@ pub fn cli_status_spec(provider_id: &str) -> Option<CliSpec> {
     match provider_id {
         // `codex login status` prints "Logged in using <account>" or "Not logged in".
         "codex-cli" => args.push("status".to_string()),
+        // Copilot has no status command; `version` proves the binary runs. The login
+        // itself is checked separately (see inspect_copilot_connection).
+        "copilot-cli" => args.push("version".to_string()),
         // OpenCode lists stored credentials; `--format json` keeps it parseable.
         "opencode-cli" => {
             args.extend([
@@ -92,6 +100,14 @@ pub fn cli_status_spec(provider_id: &str) -> Option<CliSpec> {
 pub fn parse_status_output(provider_id: &str, output: &str) -> Option<String> {
     let plain = strip_ansi(output);
     match provider_id {
+        "copilot-cli" => plain
+            .lines()
+            .find_map(|line| {
+                line.trim()
+                    .strip_prefix("GitHub Copilot CLI ")
+                    .map(|version| version.trim_end_matches('.').trim().to_string())
+            })
+            .filter(|version| !version.is_empty()),
         "codex-cli" => plain
             .lines()
             .find_map(|line| line.trim().strip_prefix("Logged in using "))
@@ -203,22 +219,71 @@ fn credential_hint(provider_id: &str) -> Option<String> {
     }
 }
 
+/// Runs one cheap status command with a hard timeout, returning the captured output.
+fn capture_status(spec: &CliSpec) -> Result<String, String> {
+    let control = PtyControl::default();
+    let timeout = control.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(STATUS_TIMEOUT);
+        timeout.kill();
+    });
+    let mut captured = String::new();
+    match run_pty(spec, Some(control), |chunk, _| {
+        captured.push_str(&String::from_utf8_lossy(chunk));
+    }) {
+        Ok(output) if output.exit_code == 0 => Ok(captured),
+        Ok(_) => Err("the CLI exited with an error".to_string()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// GitHub Copilot has no status command, so the login is learnt by asking the CLI
+/// itself: a one line prompt only succeeds when a Copilot seat is attached to the
+/// token the CLI stored. The account name is not printed by that run, so the label
+/// names what actually answered.
+fn inspect_copilot(provider_id: &str) -> CliConnection {
+    let Some(probe) = copilot_probe_spec(provider_id) else {
+        return CliConnection::disconnected(provider_id, None);
+    };
+    match capture_status(&probe) {
+        Ok(_) => CliConnection::connected(
+            provider_id,
+            "GitHub Copilot".to_string(),
+            CliConnectionSource::Cli,
+        ),
+        Err(error) => CliConnection::disconnected(provider_id, Some(error)),
+    }
+}
+
+/// One tiny non-interactive run used only to prove the seat answers.
+pub fn copilot_probe_spec(provider_id: &str) -> Option<CliSpec> {
+    let login = login_spec(provider_id).ok()?;
+    Some(CliSpec {
+        provider_id: login.provider_id,
+        command: login.command,
+        args: vec![
+            "-p".to_string(),
+            "Reply with the single word OK.".to_string(),
+            "--silent".to_string(),
+            "--output-format".to_string(),
+            "json".to_string(),
+            "--allow-all-tools".to_string(),
+            "--no-ask-user".to_string(),
+        ],
+        cwd: login.cwd,
+        env: login.env,
+    })
+}
+
 /// Inspects one CLI provider. Never fails: a broken binary is reported as detached.
 pub fn inspect_cli_connection(provider_id: &str) -> CliConnection {
+    if provider_id == "copilot-cli" {
+        return inspect_copilot(provider_id);
+    }
     let mut detail: Option<String> = None;
     if let Some(spec) = cli_status_spec(provider_id) {
-        let control = PtyControl::default();
-        let timeout = control.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(STATUS_TIMEOUT);
-            timeout.kill();
-        });
-        let mut captured = String::new();
-        let result = run_pty(&spec, Some(control), |chunk, _| {
-            captured.push_str(&String::from_utf8_lossy(chunk));
-        });
-        match result {
-            Ok(output) if output.exit_code == 0 => {
+        match capture_status(&spec) {
+            Ok(captured) => {
                 if let Some(account) = parse_status_output(provider_id, &captured) {
                     return CliConnection::connected(
                         provider_id,
@@ -227,8 +292,7 @@ pub fn inspect_cli_connection(provider_id: &str) -> CliConnection {
                     );
                 }
             }
-            Ok(_) => {}
-            Err(error) => detail = Some(error.to_string()),
+            Err(error) => detail = Some(error),
         }
     }
     match credential_hint(provider_id) {
@@ -260,7 +324,29 @@ mod tests {
             opencode.args,
             vec!["auth", "login", "list", "--format", "json"]
         );
+        let copilot = cli_status_spec("copilot-cli").expect("copilot status spec");
+        assert_eq!(copilot.args, vec!["login", "--device-code", "version"]);
         assert!(cli_status_spec("groq").is_none());
+    }
+
+    #[test]
+    fn parses_the_copilot_version_banner() {
+        let banner = "\u{1b}[1mGitHub Copilot CLI 1.0.122.\u{1b}[0m\nRun 'copilot update' to check for updates.\n";
+        assert_eq!(
+            parse_status_output("copilot-cli", banner),
+            Some("1.0.122".to_string())
+        );
+        assert_eq!(parse_status_output("copilot-cli", "error: not found"), None);
+    }
+
+    #[test]
+    fn builds_the_copilot_seat_probe() {
+        let probe = copilot_probe_spec("copilot-cli").expect("copilot probe");
+        assert_eq!(probe.command, "copilot");
+        assert!(probe.args.contains(&"-p".to_string()));
+        assert!(probe.args.contains(&"--silent".to_string()));
+        assert!(probe.args.contains(&"--no-ask-user".to_string()));
+        assert!(copilot_probe_spec("groq").is_none());
     }
 
     #[test]

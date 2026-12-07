@@ -312,8 +312,10 @@ pub fn usage_endpoints(provider_id: &str, codex_base: &str) -> Vec<UsageEndpoint
             kind: UsageKind::Codex,
             headers: Vec::new(),
         }],
-        "github-copilot" => vec![UsageEndpoint {
-            provider_id: "github-copilot".to_string(),
+        // The Copilot CLI shares the seat used by the GitHub Copilot editor/API route,
+        // so the same quota endpoint answers for both ids.
+        "github-copilot" | "copilot-cli" => vec![UsageEndpoint {
+            provider_id: provider_id.to_string(),
             url: "https://api.github.com/copilot_internal/user".to_string(),
             kind: UsageKind::Copilot,
             headers: vec![
@@ -454,6 +456,16 @@ pub fn cli_usage_token(provider_id: &str) -> UsageToken {
                 None => UsageToken::Missing,
             }
         }
+        "copilot-cli" => {
+            // The CLI keeps its OAuth token in the OS keyring. A fine-grained token with the
+            // "Copilot Requests" permission is the automatic source we can read.
+            ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"]
+                .iter()
+                .find_map(|key| std::env::var(key).ok())
+                .filter(|token| !token.trim().is_empty())
+                .map(UsageToken::Found)
+                .unwrap_or(UsageToken::Missing)
+        }
         "openrouter" | "deepseek" => UsageToken::Missing,
         _ => UsageToken::Unsupported,
     }
@@ -574,6 +586,17 @@ mod tests {
             usage_endpoints("codex-cli", "https://eu.chatgpt.com/")[0].url,
             "https://eu.chatgpt.com/backend-api/wham/usage"
         );
+        // The CLI shares the seat, so it reuses the same quota endpoint under its own id.
+        let copilot = usage_endpoints("copilot-cli", "");
+        assert_eq!(copilot.len(), 1);
+        assert_eq!(copilot[0].provider_id, "copilot-cli");
+        assert_eq!(
+            copilot[0].url,
+            "https://api.github.com/copilot_internal/user"
+        );
+        assert!(cli_backed_usage_providers()
+            .iter()
+            .any(|id| *id == "copilot-cli"));
         assert!(usage_endpoints("groq", "").is_empty());
         assert!(usage_endpoints("openrouter", "").len() == 1);
     }
@@ -621,7 +644,7 @@ impl UsageSession {
 
 /// Providers whose quota can be read from files this process can access.
 pub fn cli_backed_usage_providers() -> &'static [&'static str] {
-    &["codex-cli", "github-copilot"]
+    &["codex-cli", "copilot-cli", "github-copilot"]
 }
 
 /// Best-effort Codex base URL from `~/.codex/config.toml`.

@@ -171,7 +171,7 @@ impl CredentialStore for ResilientCredentialStore {
     }
 }
 
-fn validate_provider_id(provider_id: &str) -> CoreResult<()> {
+pub fn validate_provider_id(provider_id: &str) -> CoreResult<()> {
     if provider_id.trim().is_empty()
         || provider_id.contains('/')
         || provider_id.contains('\\')

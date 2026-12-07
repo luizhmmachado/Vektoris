@@ -1,4 +1,12 @@
-import { bridgeEventSchema, bridgeCommandSchema, type BridgeCommand, type BridgeEvent, type BridgeEventHandler, type BridgeConnectionHandler, type BridgeTransport } from './bridge.js';
+import {
+  bridgeEventSchema,
+  bridgeCommandSchema,
+  type BridgeCommand,
+  type BridgeEvent,
+  type BridgeEventHandler,
+  type BridgeConnectionHandler,
+  type BridgeTransport,
+} from './bridge.js';
 
 export interface WebSocketLike {
   readonly readyState: number;
@@ -23,6 +31,7 @@ export class LanWebSocketTransport implements BridgeTransport {
   constructor(
     private readonly url: string,
     private readonly createSocket: WebSocketFactory,
+    private readonly timeoutMs = 8_000,
   ) {}
 
   get connected(): boolean {
@@ -55,7 +64,7 @@ export class LanWebSocketTransport implements BridgeTransport {
       };
       const timer = setTimeout(
         () => finish(new Error('Timed out connecting to Vektoris desktop')),
-        8_000,
+        this.timeoutMs,
       );
       socket.onopen = () => {
         opened = true;

@@ -315,16 +315,48 @@ export interface BridgeTransport {
 export const pairingPayloadSchema = z
   .object({
     version: z.literal(1),
+    /** Primary address, normally the LAN IPv4 the QR code advertises. */
     ip: nonEmptyStringSchema,
     port: z.number().int().min(1).max(65535),
     sessionToken: nonEmptyStringSchema,
     workspaceName: nonEmptyStringSchema,
     expiresAt: isoDateTimeSchema,
     fingerprint: nonEmptyStringSchema.optional(),
+    /**
+     * Always-reachable alternates (a Tailscale 100.x address, a MagicDNS name or
+     * an explicit base URL) tried after `ip` fails. Kept optional so pairing
+     * payloads stored by older builds still parse.
+     */
+    hosts: z.array(nonEmptyStringSchema).max(16).optional(),
   })
   .strict();
 
 export type PairingPayload = z.infer<typeof pairingPayloadSchema>;
+
+function websocketBase(entry: string, port: number): string {
+  const value = entry.trim().replace(/\/+$/, '');
+  if (value.includes('://')) return value;
+  if (value.startsWith('[')) return `ws://${value}`;
+  const colons = value.split(':').length - 1;
+  if (colons === 1 && /:\d+$/.test(value)) return `ws://${value}`;
+  if (colons > 1) return `ws://[${value}]`;
+  return `ws://${value}:${port}`;
+}
+
+/**
+ * Candidate WebSocket URLs for a pairing payload, primary first. The phone and
+ * the notification service walk this list until one connects, which is what
+ * makes a desktop reachable both on the home LAN and from a WireGuard mesh such
+ * as Tailscale without re-pairing.
+ */
+export function bridgeWebSocketUrls(payload: PairingPayload): string[] {
+  const urls: string[] = [];
+  for (const entry of [payload.ip, ...(payload.hosts ?? [])]) {
+    const url = `${websocketBase(entry, payload.port)}/ws?sessionToken=${encodeURIComponent(payload.sessionToken)}`;
+    if (!urls.includes(url)) urls.push(url);
+  }
+  return urls;
+}
 
 export const bridgeServerInfoSchema = z
   .object({

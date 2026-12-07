@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   bridgeCommandSchema,
   bridgeEventSchema,
+  bridgeWebSocketUrls,
   handoffSnapshotSchema,
   pairingPayloadSchema,
   patchDecisionSchema,
@@ -235,6 +236,60 @@ describe('bridge protocol', () => {
       }),
     ).toThrow();
   });
+
+  it('tries the LAN address first and falls back to tailnet hosts', () => {
+    const payload = pairingPayloadSchema.parse({
+      version: 1,
+      ip: '192.168.1.10',
+      port: 47921,
+      sessionToken: 'a token/with',
+      workspaceName: 'vektoris',
+      expiresAt: now,
+      hosts: ['100.88.4.2', 'desktop.tailnet.ts.net:8443', 'wss://relay.example.com'],
+    });
+    expect(bridgeWebSocketUrls(payload)).toEqual([
+      'ws://192.168.1.10:47921/ws?sessionToken=a%20token%2Fwith',
+      'ws://100.88.4.2:47921/ws?sessionToken=a%20token%2Fwith',
+      'ws://desktop.tailnet.ts.net:8443/ws?sessionToken=a%20token%2Fwith',
+      'wss://relay.example.com/ws?sessionToken=a%20token%2Fwith',
+    ]);
+  });
+
+  it('keeps payloads without alternate hosts backward compatible', () => {
+    const payload = pairingPayloadSchema.parse({
+      version: 1,
+      ip: '192.168.1.10',
+      port: 47921,
+      sessionToken: 'token',
+      workspaceName: 'vektoris',
+      expiresAt: now,
+    });
+    expect(bridgeWebSocketUrls(payload)).toEqual(['ws://192.168.1.10:47921/ws?sessionToken=token']);
+    expect(() =>
+      pairingPayloadSchema.parse({
+        ...payload,
+        hosts: [
+          'a',
+          'b',
+          'c',
+          'd',
+          'e',
+          'f',
+          'g',
+          'h',
+          'i',
+          'j',
+          'k',
+          'l',
+          'm',
+          'n',
+          'o',
+          'p',
+          'q',
+        ],
+      }),
+    ).toThrow();
+  });
 });
 describe('conversation bridge protocol', () => {
   const session = {
@@ -278,9 +333,10 @@ describe('conversation bridge protocol', () => {
     expect(bridgeCommandSchema.parse({ type: 'new_chat_session' })).toEqual({
       type: 'new_chat_session',
     });
-    expect(
-      bridgeCommandSchema.parse({ type: 'request_chat', sessionId: 'session_1' }),
-    ).toEqual({ type: 'request_chat', sessionId: 'session_1' });
+    expect(bridgeCommandSchema.parse({ type: 'request_chat', sessionId: 'session_1' })).toEqual({
+      type: 'request_chat',
+      sessionId: 'session_1',
+    });
   });
 
   it('keeps server_hello backward compatible when sessions are absent', () => {

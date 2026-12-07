@@ -16,6 +16,7 @@ class VektorisNotificationsModule : Module() {
     AsyncFunction("start") { wsUrl: String, workspaceName: String ->
       val context = appContext.reactContext
         ?: throw IllegalStateException("Android context is unavailable")
+      // The URL may be a newline separated list of routes (LAN, then tailnet).
       preferences().edit()
         .putString(VektorisNotificationService.KEY_WS_URL, wsUrl)
         .putString(VektorisNotificationService.KEY_WORKSPACE, workspaceName)

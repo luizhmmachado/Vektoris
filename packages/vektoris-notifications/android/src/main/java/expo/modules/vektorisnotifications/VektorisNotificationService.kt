@@ -50,6 +50,7 @@ class VektorisNotificationService : Service() {
   private var socket: WebSocket? = null
   private var stopped = false
   private var reconnectAttempt = 0
+  private var candidateIndex = 0
   private var connectionLabel = "Conectando…"
 
   private val reconnectRunnable = Runnable {
@@ -69,6 +70,8 @@ class VektorisNotificationService : Service() {
     if (intent != null) {
       intent.getStringExtra(EXTRA_WS_URL)?.takeIf { it.isNotBlank() }?.let {
         preferences().edit().putString(KEY_WS_URL, it).apply()
+        // The caller orders the routes with the one that just worked first.
+        candidateIndex = 0
       }
       intent.getStringExtra(EXTRA_WORKSPACE)?.let {
         preferences().edit().putString(KEY_WORKSPACE, it).apply()
@@ -96,13 +99,22 @@ class VektorisNotificationService : Service() {
     super.onDestroy()
   }
 
+  /** Newline separated candidates: the last working route, the LAN address, then the tailnet. */
+  private fun candidateUrls(): List<String> =
+    preferences().getString(KEY_WS_URL, null)
+      ?.split('\n')
+      ?.map { it.trim() }
+      ?.filter { it.isNotEmpty() }
+      .orEmpty()
+
   private fun connect() {
     if (stopped) return
-    val url = preferences().getString(KEY_WS_URL, null)
-    if (url.isNullOrBlank()) {
+    val urls = candidateUrls()
+    if (urls.isEmpty()) {
       stopSelf()
       return
     }
+    val url = urls[candidateIndex % urls.size]
     socket?.cancel()
     val request = Request.Builder().url(url).build()
     socket = client.newWebSocket(request, object : WebSocketListener() {
@@ -120,6 +132,7 @@ class VektorisNotificationService : Service() {
       override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
         if (socket === webSocket) {
           socket = null
+          candidateIndex += 1
           scheduleReconnect()
         }
       }
@@ -127,6 +140,7 @@ class VektorisNotificationService : Service() {
       override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
         if (socket === webSocket) {
           socket = null
+          candidateIndex += 1
           scheduleReconnect()
         }
       }

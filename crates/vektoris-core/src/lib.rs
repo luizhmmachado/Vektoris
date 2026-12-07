@@ -11,6 +11,7 @@ pub mod demo;
 pub mod diff;
 pub mod error;
 pub mod patch;
+pub mod portable;
 pub mod session;
 pub mod usage;
 pub mod worktree;

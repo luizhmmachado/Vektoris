@@ -72,6 +72,11 @@ pub struct PairingPayload {
     pub workspace_name: String,
     pub expires_at: String,
     pub fingerprint: Option<String>,
+    /// Always-reachable alternates (a Tailscale 100.x address or an explicit
+    /// host set through `VEKTORIS_BRIDGE_HOSTS`). The phone tries them after
+    /// the LAN address, which is what makes the companion work away from home.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -139,6 +144,10 @@ impl BridgeHub {
             *current = token.clone();
         }
 
+        let hosts = merge_hosts(
+            &ip,
+            configured_hosts().into_iter().chain(tailnet_addresses()),
+        );
         let payload = PairingPayload {
             version: PROTOCOL_VERSION,
             ip: ip.clone(),
@@ -147,6 +156,7 @@ impl BridgeHub {
             workspace_name: workspace_name.clone(),
             expires_at,
             fingerprint: None,
+            hosts: hosts.clone(),
         };
         let websocket_url = format!("ws://{}:{}/ws?sessionToken={}", ip, address.port(), token);
         let qr_value = serde_json::to_string(&payload).map_err(|error| error.to_string())?;
@@ -221,6 +231,45 @@ mod tests {
             assert_eq!(mode, 0o600);
         }
         fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn keeps_only_reachable_alternates() {
+        let hosts = merge_hosts(
+            "192.168.0.5",
+            vec![
+                "192.168.0.5".to_string(),
+                "100.88.4.2".to_string(),
+                " 100.88.4.2 ".to_string(),
+                String::new(),
+                "desktop.tailnet.ts.net".to_string(),
+            ],
+        );
+        assert_eq!(hosts, vec!["100.88.4.2", "desktop.tailnet.ts.net"]);
+    }
+
+    #[test]
+    fn pairing_payload_omits_empty_alternates_and_keeps_the_rest() {
+        let payload = PairingPayload {
+            version: PROTOCOL_VERSION,
+            ip: "192.168.0.5".to_string(),
+            port: DEFAULT_PORT,
+            session_token: "token-token-token".to_string(),
+            workspace_name: "workspace".to_string(),
+            expires_at: "2026-01-15T10:00:00.000Z".to_string(),
+            fingerprint: None,
+            hosts: Vec::new(),
+        };
+        let value = serde_json::to_value(&payload).expect("serialize");
+        assert!(value.get("hosts").is_none());
+        assert_eq!(value["ip"], "192.168.0.5");
+
+        let with_hosts = PairingPayload {
+            hosts: vec!["100.88.4.2".to_string()],
+            ..payload
+        };
+        let value = serde_json::to_value(&with_hosts).expect("serialize");
+        assert_eq!(value["hosts"], json!(["100.88.4.2"]));
     }
 }
 
@@ -547,6 +596,56 @@ pub fn publish_state(hub: &BridgeHub, state: &AppState) {
         .map(|patches| patches.list().iter().map(patch_summary).collect::<Vec<_>>())
         .unwrap_or_default();
     hub.publish(json!({ "type": "patches_updated", "patches": patches }));
+}
+
+/// Extra hosts from `VEKTORIS_BRIDGE_HOSTS` (comma separated `host`,
+/// `host:port` or `ws(s)://base-url`). Covers a MagicDNS name, a reverse proxy
+/// or a tunnel when automatic detection is not enough.
+fn configured_hosts() -> Vec<String> {
+    std::env::var("VEKTORIS_BRIDGE_HOSTS")
+        .map(|value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .filter(|entry| !entry.is_empty())
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Tailscale gives every node an address inside 100.64.0.0/10 that stays
+/// reachable from any other node in the tailnet. Advertising it in the pairing
+/// payload is what lets the same QR code work at home and away.
+fn tailnet_addresses() -> Vec<String> {
+    let Ok(interfaces) = if_addrs::get_if_addrs() else {
+        return Vec::new();
+    };
+    interfaces
+        .into_iter()
+        .filter(|interface| !interface.is_loopback())
+        .filter_map(|interface| match interface.ip() {
+            IpAddr::V4(ip) => {
+                let octets = ip.octets();
+                let shared_range = octets[0] == 100 && (64..=127).contains(&octets[1]);
+                let tailscale_named = interface.name.to_ascii_lowercase().contains("tailscale");
+                (shared_range || tailscale_named).then(|| ip.to_string())
+            }
+            IpAddr::V6(_) => None,
+        })
+        .collect()
+}
+
+fn merge_hosts(primary: &str, candidates: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut hosts: Vec<String> = Vec::new();
+    for candidate in candidates {
+        let host = candidate.trim().to_string();
+        if host.is_empty() || host == primary || hosts.contains(&host) {
+            continue;
+        }
+        hosts.push(host);
+    }
+    hosts
 }
 
 fn local_ip() -> Option<String> {

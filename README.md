@@ -51,6 +51,7 @@ Approve/Deny review.
 | Streaming chat with provider badges, tool transcript and session selector   | Done   |
 | Automatic context handoff with the persisted conversation as the source     | Done   |
 | Phone chat history, session switching and prompt dispatch over the LAN bridge | Done   |
+| Phone prompts from any network over a free Tailscale/WireGuard mesh           | Done   |
 | Launching inside a git repository auto-opens it as the workspace            | Done   |
 | In-app tutorial with direct API-key links and custom-provider examples      | Done   |
 | Cancel in-flight cloud or CLI runs from the streaming header / command bar   | Done   |
@@ -155,7 +156,8 @@ directory is a git repository; otherwise use **Open workspace**.
    the top switches between persisted chats; **+ Nova** creates one, **Excluir** removes it.
 5. Switch to **Revisão** to inspect and approve/deny the unified diff produced by a cloud
    tool call or by a CLI agent running in the shadow worktree.
-6. **Settings → Runtime** starts the LAN bridge and shows the pairing QR for the phone app.
+6. **Settings → Runtime** starts the bridge and shows the pairing QR for the phone app; the
+   same QR works on the home Wi-Fi and, with Tailscale installed, from any other network.
 
 Persistent data lives under the platform data directory (`~/.local/share/vektoris/` on
 Linux): `vektoris.db` is the conversation/attempt/health store and `recent-workspaces.json`
@@ -279,6 +281,9 @@ The screen follows the Figma desktop frame:
   be tightened before any remote web content is embedded.
 - The LAN pairing token is persisted in `bridge-token` (mode `0600`) so a phone can
   reconnect after a restart. Delete that file while the desktop is closed to rotate it.
+- The Android release APK sets `android:usesCleartextTraffic="true"` because the bridge is
+  reached over `ws://` on the LAN or a WireGuard tailnet. A public tunnel should serve
+  `wss://`; the token in the pairing payload is the only authentication the bridge has.
 
 ## Phase 3 — LAN companion
 
@@ -292,7 +297,9 @@ The desktop starts an Axum bridge on `0.0.0.0:47921` (or `VEKTORIS_BRIDGE_PORT`)
 - `request_chat` / `chat_history` / `chat_message` events so the phone renders the same
   conversation history as the desktop;
 - patch approval/denial and `approve_all` commands with the same governance gate used by
-  the desktop UI.
+  the desktop UI;
+- pairing payloads that carry the LAN address plus Tailscale/tunnel alternates, and a
+  companion that walks that list and reconnects on its own when the network changes.
 
 `packages/shared-protocol` contains the transport-neutral `BridgeTransport` contract and
 the reusable `LanWebSocketTransport`. `apps/mobile` is an Expo SDK 52 Android companion
@@ -317,10 +324,61 @@ service. The phone suppresses the banner while the app is visible, and the toggl
 chat can disable both the service and the notifications. Android 13+ asks for the
 `POST_NOTIFICATIONS` runtime permission when notifications are first enabled.
 
-This remains a LAN feature: the phone must be able to reach the desktop bridge. If the
-desktop is offline, the service shows a reconnecting foreground notification and retries
-until the bridge returns. Expo Go cannot load the custom native module; background
-notifications require the Android APK produced by the release workflow.
+The phone must be able to reach the desktop bridge: the home LAN or any private network the
+desktop joins (Tailscale, WireGuard, a tunnel — see below). If the desktop is offline, the
+service shows a reconnecting foreground notification and retries until the bridge returns.
+Expo Go cannot load the custom native module; background notifications require the Android
+APK produced by the release workflow.
+
+## Remote access from anywhere (free)
+
+The bridge used to advertise only the home LAN address, so the phone could not reach it over
+mobile data. The pairing payload now carries every reachable route and the companion tries
+them in order, keeping the first that answers:
+
+- the LAN address (`192.168.x.y:47921`) when both devices share the Wi-Fi;
+- a Tailscale address (`100.x.y.z`), detected automatically on the desktop;
+- any extra host from `VEKTORIS_BRIDGE_HOSTS` (comma separated `host`, `host:port` or
+  `ws://`/`wss://` base URL) for a tunnel or reverse proxy.
+
+The last working route is remembered and tried first, so leaving or returning home does not
+require a new QR scan; the app also retries with backoff when the desktop sleeps.
+
+### Tailscale (free, recommended)
+
+[Tailscale](https://tailscale.com/) is a WireGuard mesh: every device gets a stable private
+address and can reach the others from any network. The Personal plan is free (3 users and
+100 devices at the time of writing), with no port forwarding, public IP or paid relay.
+
+1. Create a free account at <https://login.tailscale.com/start>.
+2. Install Tailscale on the desktop, sign in and keep the tailnet up.
+3. Install Tailscale on the Android phone from the Play Store, sign in with the same account
+   and enable the VPN.
+4. Reopen Vektoris → **Settings → Runtime** and rescan the QR (or paste the payload shown
+   under it). The phone shows the live route under the header (`conectado via …`).
+
+The same steps are available in the app: **Settings → Runtime → "Usar o celular fora de
+casa (Tailscale, grátis)"**, with buttons to create the account and download the client.
+
+Nothing is published to the internet: WireGuard encrypts the tailnet hop and the bridge
+token never leaves it. The desktop must be awake and Tailscale running on both sides.
+Android allows a single active VPN; if another VPN is connected, Tailscale cannot route the
+phone to the desktop.
+
+### Alternatives
+
+- **Cloudflare Tunnel / ngrok (free tiers)** expose the bridge through a public `wss://`
+  URL. Export it before starting Vektoris, e.g.
+  `VEKTORIS_BRIDGE_HOSTS=wss://vektoris.example.com`, and pair with a payload that lists the
+  tunnel URL in `hosts`. Quick tunnels rotate their hostname on every restart (the saved
+  pairing breaks) and put the bridge, guarded by the session token, on the public internet.
+- **Router port forwarding + DDNS** is free but usually blocked by CGNAT, needs a stable
+  name and publishes port 47921 to the internet. The bridge authenticates with a bearer token
+  in the URL, so this is the riskiest option.
+- **A hosted relay** (Cloudflare Durable Objects, Supabase Realtime, a VPS) removes the VPN
+  requirement but needs a server component, an account and a way to keep the desktop's
+  outbound socket open. It is not implemented; `BridgeTransport` already allows a future
+  `CloudRelayTransport`.
 
 ## Provider pool
 

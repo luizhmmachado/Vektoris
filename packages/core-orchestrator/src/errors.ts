@@ -223,6 +223,16 @@ export function providerFailureFromUnknown(error: unknown, providerId: string): 
     return error;
   }
 
+  if (typeof error === 'string' && error.trim().length > 0) {
+    // Host bridges (e.g. Tauri invoke) reject with the Rust error string itself;
+    // keep it as the failure message instead of losing it as an "unknown" value.
+    const detected = detectLimitText(error);
+    return new ProviderFailure(detected?.kind ?? 'unavailable', error, {
+      providerId,
+      ...(detected?.retryAfterMs === undefined ? {} : { retryAfterMs: detected.retryAfterMs }),
+    });
+  }
+
   if (error instanceof Error) {
     if (error.name === 'AbortError') {
       return new ProviderFailure('timeout', `${providerId} request was aborted`, {

@@ -45,6 +45,8 @@ export interface OpenAiCompatibleAdapterConfig {
 
 interface OpenAiToolCallPayload {
   id?: string;
+  /** Position of the call within the response; streaming deltas repeat it per chunk. */
+  index?: number;
   function?: {
     name?: string;
     arguments?: string;
@@ -440,9 +442,10 @@ export class OpenAiCompatibleAdapter implements LLMProviderAdapter {
         body: JSON.stringify(buildChatCompletionsBody(request, this.defaultModel, true)),
         signal: controller.signal,
       }).catch((error: unknown) => {
+        const detail = error instanceof Error ? error.message : String(error);
         throw new ProviderFailure(
           externalSignal?.aborted || timedOut ? 'timeout' : 'unavailable',
-          `${this.displayName} streaming request failed`,
+          `${this.displayName} streaming request failed: ${detail}`,
           { providerId: this.id, cause: error },
         );
       });
@@ -498,7 +501,11 @@ export class OpenAiCompatibleAdapter implements LLMProviderAdapter {
         if (choice.finish_reason) finishReason = mapFinishReason(choice.finish_reason);
         const deltaContent = normalizeContent(choice.delta?.content);
         if (deltaContent) { content += deltaContent; onDelta({ content: deltaContent }); }
-        for (const [index, call] of (choice.delta?.tool_calls ?? []).entries()) {
+        for (const [position, call] of (choice.delta?.tool_calls ?? []).entries()) {
+          // Deltas carry the call's own index; the array position is always 0 for
+          // single-call chunks, so keying by position merges parallel calls into
+          // one and concatenates their arguments into malformed JSON.
+          const index = call.index ?? position;
           const current = toolCalls.get(index) ?? { id: call.id ?? `call_${index}`, name: call.function?.name ?? 'unknown', arguments: '' };
           if (call.id) current.id = call.id;
           if (call.function?.name) current.name = call.function.name;
@@ -528,7 +535,8 @@ export class OpenAiCompatibleAdapter implements LLMProviderAdapter {
       };
     } catch (error) {
       if (error instanceof ProviderFailure) throw error;
-      throw new ProviderFailure('unavailable', `${this.displayName} streaming response failed`, { providerId: this.id, cause: error });
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new ProviderFailure('unavailable', `${this.displayName} streaming response failed: ${detail}`, { providerId: this.id, cause: error });
     } finally {
       clearTimeout(timeoutHandle);
       externalSignal?.removeEventListener('abort', onExternalAbort);

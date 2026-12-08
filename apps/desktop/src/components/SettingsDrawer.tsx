@@ -153,6 +153,25 @@ export function SettingsDrawer({
     setLinkNotice(null);
   }, [tab]);
 
+  // Edits are persisted as they happen: the order is what decides which provider
+  // answers, and a reorder lost by closing the drawer used to look like the chain
+  // ignoring the choice. Typing a model name coalesces into one write.
+  const saveTimer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
+    },
+    [],
+  );
+  const commit = (next: ChainConfig) => {
+    setDraft(next);
+    if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
+    saveTimer.current = window.setTimeout(() => {
+      saveTimer.current = null;
+      onSaveChain(next);
+    }, 350);
+  };
+
   const byId = useMemo(
     () => new Map(providers.map((provider) => [provider.id, provider])),
     [providers],
@@ -168,26 +187,6 @@ export function SettingsDrawer({
   if (!open) {
     return null;
   }
-
-  // Edits are persisted as they happen: the order is what decides which provider
-  // answers, and a reorder lost by closing the drawer used to look like the chain
-  // ignoring the choice. Typing a model name coalesces into one write.
-  const saveTimer = useRef<number | null>(null);
-  const commit = (next: ChainConfig) => {
-    setDraft(next);
-    if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
-    saveTimer.current = window.setTimeout(() => {
-      saveTimer.current = null;
-      onSaveChain(next);
-    }, 350);
-  };
-
-  useEffect(
-    () => () => {
-      if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
-    },
-    [],
-  );
 
   const move = (providerId: string, direction: -1 | 1) => {
     const entries = [...draft.entries];

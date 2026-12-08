@@ -3721,9 +3721,23 @@ h3 {
 .utility-left {
   display: flex;
   align-items: center;
-  gap: 18px;
+  gap: 10px;
   min-width: 0;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+}
+
+/* Path, branch, phone and the pairing button are one cluster: they share a
+   baseline and wrap only their own text, never the header's margins. */
+.utility-land-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.utility-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .utility-path {
@@ -3848,8 +3862,7 @@ h3 {
   display: flex;
   align-items: center;
   gap: 9px;
-  margin-left: 24px;
-  margin-top: -5px;
+  margin-left: auto;
 }
 
 .bar-button {

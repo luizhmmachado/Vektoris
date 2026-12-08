@@ -1,20 +1,10 @@
-import type {
-  ChainConfig,
-  ChainEntry,
-  CredentialStatus,
-  ProviderPreset,
-  ProviderUsage,
-  WorkspaceView,
-  BridgeStatus,
-} from '../lib/types';
+import type { BridgeStatus, WorkspaceView } from '../lib/types';
 
+// The failover chain is a settings concern: the header only answers "where am I"
+// (project, branch, phone) and offers the actions, so the routing chips live in
+// the settings drawer instead of competing with them here.
 interface UtilityBarProps {
   workspace: WorkspaceView;
-  chain: ChainConfig;
-  providers: ProviderPreset[];
-  freeCloudIds: string[];
-  credentials: CredentialStatus[];
-  usage?: ProviderUsage[];
   bridgeStatus?: BridgeStatus;
   onOpenWorkspace: () => void;
   onOpenSettings: () => void;
@@ -26,50 +16,8 @@ function displayPath(root: string): string {
   return root.replace(/^\/home\/[^/]+\//, '~/');
 }
 
-/**
- * Figma names models the way people say them: "Gemini 2.5 Flash", not
- * "gemini-2.5-flash". Slug segments are title-cased and version dots restored.
- */
-function prettyModel(model: string): string {
-  const short = model.split('/').pop() ?? model;
-  return short
-    .split('-')
-    .map((part) => (/^\d/.test(part) ? part : part.charAt(0).toUpperCase() + part.slice(1)))
-    .join(' ')
-    .replace(/Qwen (\d)/, 'Qwen$1');
-}
-
-function routeTone(entry: ChainEntry, activeId?: string): 'active' | 'standby' {
-  return entry.providerId === activeId ? 'active' : 'standby';
-}
-
-function nodeLabel(
-  provider: ProviderPreset | undefined,
-  model: string | null | undefined,
-  tone: 'active' | 'standby' | 'quota',
-): string {
-  const name = provider?.displayName ?? '';
-  const state = tone === 'active' ? 'Active' : tone === 'quota' ? 'Quota' : 'Standby';
-  if (!model) return `${name} • ${state}`;
-  if (provider?.kind === 'local') return `${name} Local`;
-  if (provider?.kind === 'cli') return `${name} CLI • ${state}`;
-  const pretty = prettyModel(model);
-  // Standby entries read as "Groq Llama · Standby": provider plus the family,
-  // unless the model already starts with the provider name (Gemini 2.5 Flash).
-  if (tone === 'standby') {
-    const family = pretty.split(' ')[0] ?? pretty;
-    const label = family.toLowerCase() === name.toLowerCase() ? pretty : `${name} ${family}`;
-    return `${label} • Standby`;
-  }
-  return `${name}: ${pretty} • ${state}`;
-}
-
 export function UtilityBar({
   workspace,
-  chain,
-  providers,
-  credentials,
-  usage,
   bridgeStatus,
   onOpenWorkspace,
   onOpenSettings,
@@ -81,48 +29,11 @@ export function UtilityBar({
     ? `Android conectado${clients > 0 ? ` · ${clients}` : ''}`
     : 'Android desconectado';
 
-  const byId = new Map(providers.map((provider) => [provider.id, provider]));
-  const configured = new Set(
-    credentials.filter((item) => item.configured).map((item) => item.providerId),
-  );
-  const route = chain.entries.filter((entry) => entry.enabled && configured.has(entry.providerId));
-  const tiers = usage ?? [];
-
-  const activeId = workspace.task.providerId ?? route[0]?.providerId;
-
   const used = Math.round((workspace.task.contextUsed / 1000) * 10) / 10;
   const limit = Math.round(workspace.task.contextLimit / 1000);
   const share = workspace.task.contextLimit
     ? Math.min(1, workspace.task.contextUsed / workspace.task.contextLimit)
     : 0;
-
-  // Figma shows quota chips first (the leading provider that already hit its
-  // limit), then the failover chain in order.
-  const nodes = [
-    ...tiers
-      .filter((tier) => !route.some((entry) => entry.providerId === tier.providerId))
-      .map((tier) => ({
-        id: tier.providerId,
-        label: nodeLabel(
-          byId.get(tier.providerId),
-          byId.get(tier.providerId)?.defaultModel,
-          'quota',
-        ),
-        tone: 'quota' as const,
-      })),
-    ...route.map((entry) => {
-      const tone = routeTone(entry, activeId);
-      return {
-        id: entry.providerId,
-        label: nodeLabel(
-          byId.get(entry.providerId),
-          entry.model ?? byId.get(entry.providerId)?.defaultModel,
-          tone,
-        ),
-        tone,
-      };
-    }),
-  ];
 
   return (
     <header className="utility-bar">
@@ -153,19 +64,6 @@ export function UtilityBar({
             </svg>
           </button>
         </div>
-      </div>
-
-      <div className="utility-route">
-        <span className="utility-route-label mono">ROUTE</span>
-        {nodes.map((node, index) => (
-          <span key={node.id} className="utility-route-group">
-            {index > 0 ? <span className="utility-route-arrow mono">→</span> : null}
-            <span className={`route-chip mono route-${node.tone}`}>{node.label}</span>
-          </span>
-        ))}
-        {nodes.length === 0 ? (
-          <span className="route-chip route-standby mono">Nenhuma IA conectada</span>
-        ) : null}
       </div>
 
       <div className="utility-actions">

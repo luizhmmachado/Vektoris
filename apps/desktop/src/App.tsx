@@ -761,10 +761,6 @@ export function App() {
     <div className="app-shell">
       <UtilityBar
         workspace={payload.workspace}
-        chain={chain}
-        providers={payload.providers}
-        freeCloudIds={payload.freeCloudIds}
-        credentials={credentials}
         bridgeStatus={bridgeStatus}
         onOpenWorkspace={() => void handleOpenWorkspace()}
         onOpenSettings={() => {

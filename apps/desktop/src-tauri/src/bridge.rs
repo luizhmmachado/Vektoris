@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::net::{IpAddr, UdpSocket};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc, Mutex, RwLock,
@@ -15,8 +15,8 @@ use axum::{
         ws::{Message, WebSocket, WebSocketUpgrade},
         Query, State,
     },
-    http::StatusCode,
-    response::IntoResponse,
+    http::{header, HeaderValue, StatusCode, Uri},
+    response::{IntoResponse, Response},
     routing::get,
     Json, Router,
 };
@@ -29,11 +29,63 @@ use tokio::sync::broadcast;
 use uuid::Uuid;
 
 use crate::state::{now, AppState, TimelineEntry};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 const DEFAULT_PORT: u16 = 47_921;
 const PROTOCOL_VERSION: u8 = 1;
 const BRIDGE_TOKEN_FILE: &str = "bridge-token";
+/// Overrides where the exported companion site is read from.
+const SITE_DIR_ENV: &str = "VEKTORIS_WEB_DIR";
+const SITE_INDEX: &str = "index.html";
+
+/// The browser build of the companion lives in `apps/mobile/dist-web`, is
+/// copied into the bundle as `web/`, and is served from the bridge so an iPhone
+/// pairs over the same LAN or tailnet address as the APK, without a public host.
+fn site_dir(app: &AppHandle) -> Option<PathBuf> {
+    let candidates = std::env::var(SITE_DIR_ENV)
+        .ok()
+        .map(PathBuf::from)
+        .into_iter()
+        .chain(app.path().resource_dir().ok().map(|dir| dir.join("web")))
+        .chain([Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mobile/dist-web")]);
+    candidates
+        .into_iter()
+        .find(|dir| dir.join(SITE_INDEX).is_file())
+}
+
+/// Rejects absolute paths and `..` so the static route cannot escape its folder.
+fn site_relative(path: &str) -> Option<PathBuf> {
+    let mut relative = PathBuf::new();
+    for segment in path.split('/') {
+        match segment {
+            "" | "." => continue,
+            ".." => return None,
+            value if value.contains('\\') || value.contains('\0') => return None,
+            value => relative.push(value),
+        }
+    }
+    if relative.as_os_str().is_empty() {
+        relative.push(SITE_INDEX);
+    }
+    Some(relative)
+}
+
+fn site_content_type(path: &Path) -> &'static str {
+    match path.extension().and_then(|value| value.to_str()) {
+        Some("html") => "text/html; charset=utf-8",
+        Some("js") | Some("mjs") => "text/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("json") => "application/json; charset=utf-8",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("ico") => "image/x-icon",
+        Some("woff2") => "font/woff2",
+        Some("ttf") => "font/ttf",
+        Some("map") => "application/json; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
 
 /// The pairing token survives desktop restarts so a phone that was paired once
 /// can reconnect without scanning a new QR code. The file is kept private to the
@@ -180,11 +232,14 @@ impl BridgeHub {
         let context = ServerContext {
             hub: self.clone(),
             state,
-            app,
+            app: app.clone(),
+            site: site_dir(&app),
         };
         let router = Router::new()
             .route("/api/pair", get(pairing_endpoint))
             .route("/ws", get(websocket_endpoint))
+            .route("/", get(site_endpoint))
+            .route("/{*path}", get(site_endpoint))
             .with_state(context);
         let hub = self.clone();
         let task = tokio::spawn(async move {
@@ -209,6 +264,7 @@ struct ServerContext {
     hub: BridgeHub,
     state: AppState,
     app: AppHandle,
+    site: Option<PathBuf>,
 }
 
 #[cfg(test)]
@@ -274,12 +330,77 @@ mod tests {
         let value = serde_json::to_value(&with_hosts).expect("serialize");
         assert_eq!(value["hosts"], json!(["100.88.4.2"]));
     }
+
+    #[test]
+    fn pairing_payload_skips_an_absent_fingerprint() {
+        let payload = PairingPayload {
+            version: PROTOCOL_VERSION,
+            ip: "192.168.0.5".to_string(),
+            port: DEFAULT_PORT,
+            session_token: "token-token-token".to_string(),
+            workspace_name: "workspace".to_string(),
+            expires_at: "2026-01-15T10:00:00.000Z".to_string(),
+            fingerprint: None,
+            hosts: Vec::new(),
+        };
+        let value = serde_json::to_value(&payload).expect("serialize");
+        assert!(value.get("fingerprint").is_none());
+    }
+
+    #[test]
+    fn site_paths_stay_inside_the_export() {
+        assert_eq!(site_relative("/"), Some(PathBuf::from("index.html")));
+        assert_eq!(
+            site_relative("/_expo/static/js/web/index.js"),
+            Some(PathBuf::from("_expo/static/js/web/index.js"))
+        );
+        assert_eq!(site_relative("/../../etc/passwd"), None);
+        assert_eq!(site_relative("/a/../../b"), None);
+        assert_eq!(site_content_type(Path::new("index.html")), "text/html; charset=utf-8");
+        assert_eq!(
+            site_content_type(Path::new("_expo/main.js")),
+            "text/javascript; charset=utf-8"
+        );
+    }
 }
 
 #[derive(Debug, Deserialize)]
 struct WsQuery {
     #[serde(rename = "sessionToken")]
     session_token: Option<String>,
+}
+
+async fn site_endpoint(State(context): State<ServerContext>, uri: Uri) -> Response {
+    let Some(root) = context.site.as_deref() else {
+        return (
+            StatusCode::NOT_FOUND,
+            "This build has no bundled companion site.\n",
+        )
+            .into_response();
+    };
+    let Some(relative) = site_relative(uri.path()) else {
+        return (StatusCode::NOT_FOUND, "Not found\n").into_response();
+    };
+    // A single-page export keeps every route in one HTML file.
+    let mut file = root.join(&relative);
+    if !file.is_file() {
+        file = root.join(SITE_INDEX);
+    }
+    match tokio::fs::read(&file).await {
+        Ok(body) => {
+            let content_type = site_content_type(&file);
+            (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, HeaderValue::from_static(content_type))],
+                body,
+            )
+                .into_response()
+        }
+        Err(error) => {
+            eprintln!("bridge: could not read {}: {error}", file.display());
+            (StatusCode::NOT_FOUND, "Not found\n").into_response()
+        }
+    }
 }
 
 async fn pairing_endpoint(State(context): State<ServerContext>) -> impl IntoResponse {

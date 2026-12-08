@@ -1132,6 +1132,23 @@ export function SettingsDrawer({
                   <p className="drawer-copy mono">
                     LAN: {bridgeStatus.pairing.ip}:{bridgeStatus.pairing.port}
                   </p>
+                  <p className="drawer-copy">
+                    No iPhone ou iPad o mesmo app roda no navegador, sem instalar nada: abra{' '}
+                    <span className="mono">
+                      http://{bridgeStatus.pairing.ip}:{bridgeStatus.pairing.port}
+                    </span>{' '}
+                    no Safari deste aparelho — o PC precisa estar ligado. Avisos em segundo plano
+                    (fora do app) continuam exigindo o APK do Android.
+                  </p>
+                  <button
+                    type="button"
+                    className="mini-button"
+                    onClick={() =>
+                      void openGuideLink(`http://127.0.0.1:${bridgeStatus.pairing?.port ?? ''}/`)
+                    }
+                  >
+                    Abrir o site ↗
+                  </button>
                   {bridgeStatus.pairing.hosts?.length ? (
                     <p className="drawer-copy mono">
                       Away from home: {bridgeStatus.pairing.hosts.join(' · ')}

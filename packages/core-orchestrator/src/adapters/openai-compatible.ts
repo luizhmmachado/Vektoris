@@ -111,6 +111,55 @@ function mapUsage(usage: OpenAiChatPayload['usage']): TokenUsage {
   };
 }
 
+const TOOL_ARGUMENT_DETAIL_LIMIT = 200;
+
+interface ToolCallOrigin {
+  id: string;
+  displayName: string;
+}
+
+function isToolArgumentObject(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return false;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Tool calls are only executable when `arguments` is a JSON object. Providers truncate
+ * it when they hit the token cap (finish_reason "length") and some return a bare string,
+ * an array or an already-parsed object instead of the JSON object the schema requires.
+ * The tool runner cannot repair any of those, so they are reported as a provider
+ * failure: the orchestrator then hands the task to the next provider instead of
+ * replaying the same malformed output on the same one.
+ */
+export function malformedToolCallFailure(
+  toolCalls: readonly ToolCallResult[],
+  finishReason: FinishReason,
+  provider: ToolCallOrigin,
+): ProviderFailure | null {
+  for (const call of toolCalls) {
+    const rawArguments: unknown = call.arguments;
+    if (typeof rawArguments === 'string' && isToolArgumentObject(rawArguments)) continue;
+    const truncated = finishReason === 'length';
+    const excerpt =
+      typeof rawArguments === 'string' ? rawArguments.slice(0, TOOL_ARGUMENT_DETAIL_LIMIT) : '';
+    return new ProviderFailure(
+      'unavailable',
+      `${provider.displayName} returned ${truncated ? 'truncated' : 'malformed'} JSON for the arguments of tool "${call.name}"`,
+      {
+        providerId: provider.id,
+        details: excerpt,
+      },
+    );
+  }
+  return null;
+}
+
 function toWireMessage(message: ChatMessage): Record<string, unknown> {
   const wire: Record<string, unknown> = { role: message.role };
   if (message.content !== undefined) wire.content = message.content;
@@ -346,13 +395,16 @@ export class OpenAiCompatibleAdapter implements LLMProviderAdapter {
         name: call.function?.name ?? 'unknown',
         arguments: call.function?.arguments ?? '{}',
       }));
+      const finishReason = mapFinishReason(choice.finish_reason);
+      const malformed = malformedToolCallFailure(toolCalls, finishReason, this);
+      if (malformed) throw malformed;
 
       return {
         providerId: this.id,
         model: payload.model ?? request.model ?? this.defaultModel,
         content: normalizeContent(choice.message?.content),
         toolCalls,
-        finishReason: mapFinishReason(choice.finish_reason),
+        finishReason,
         usage: mapUsage(payload.usage),
         raw: payload,
       };
@@ -411,12 +463,15 @@ export class OpenAiCompatibleAdapter implements LLMProviderAdapter {
           name: call.function?.name ?? 'unknown',
           arguments: call.function?.arguments ?? '{}',
         }));
+        const finishReason = mapFinishReason(choice.finish_reason);
+        const malformed = malformedToolCallFailure(toolCalls, finishReason, this);
+        if (malformed) throw malformed;
         return {
           providerId: this.id,
           model: payload.model ?? request.model ?? this.defaultModel,
           content,
           toolCalls,
-          finishReason: mapFinishReason(choice.finish_reason),
+          finishReason,
           usage: mapUsage(payload.usage),
           raw: payload,
         };
@@ -460,11 +515,14 @@ export class OpenAiCompatibleAdapter implements LLMProviderAdapter {
         if (chunk.done) break;
       }
       if (buffer.trim()) consume(buffer);
+      const collected = [...toolCalls.values()];
+      const malformed = malformedToolCallFailure(collected, finishReason, this);
+      if (malformed) throw malformed;
       return {
         providerId: this.id,
         model,
         content,
-        toolCalls: [...toolCalls.values()],
+        toolCalls: collected,
         finishReason,
         usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
       };

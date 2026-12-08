@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  FallbackChain,
   OpenAiCompatibleAdapter,
+  Orchestrator,
   ProviderFailure,
   buildChatCompletionsBody,
 } from '../src/index.js';
+import { FakeAdapter, makeCompletion, makeTask } from './helpers.js';
 
 function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
@@ -336,6 +339,150 @@ describe('OpenAiCompatibleAdapter model discovery and templating', () => {
           },
         ],
       },
+    ]);
+  });
+});
+
+describe('OpenAiCompatibleAdapter tool-call validation', () => {
+  const truncatedResponse = {
+    model: 'test-model',
+    choices: [
+      {
+        message: {
+          content: null,
+          tool_calls: [
+            { id: 'call_1', function: { name: 'read_workspace_file', arguments: '{"path":"src/a' } },
+          ],
+        },
+        finish_reason: 'length',
+      },
+    ],
+  };
+
+  it('reports a tool call cut off by the token cap as a provider failure', async () => {
+    const adapter = makeAdapter(vi.fn(async () => jsonResponse(truncatedResponse)) as unknown as typeof fetch);
+
+    await expect(adapter.complete({ messages })).rejects.toMatchObject({
+      name: 'ProviderFailure',
+      kind: 'unavailable',
+      providerId: 'test-provider',
+    });
+    await expect(adapter.complete({ messages })).rejects.toThrow(/truncated JSON/);
+  });
+
+  it('reports truncated arguments when a stream request answers with plain JSON', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse(truncatedResponse));
+    const adapter = makeAdapter(fetchMock as unknown as typeof fetch);
+
+    await expect(adapter.completeStream!({ messages }, () => {})).rejects.toMatchObject({
+      kind: 'unavailable',
+      providerId: 'test-provider',
+    });
+  });
+
+  it('reports truncated tool-call arguments in an SSE stream', async () => {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const startChunk = {
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: 'call_1',
+                    function: { name: 'read_workspace_file', arguments: '{"path":"src/a' },
+                  },
+                ],
+              },
+            },
+          ],
+        };
+        const finishChunk = { choices: [{ finish_reason: 'length' }] };
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify(startChunk)}\n\n`));
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify(finishChunk)}\n\n`));
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+        controller.close();
+      },
+    });
+    const fetchMock = vi.fn(
+      async () => new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+    );
+    const adapter = makeAdapter(fetchMock as unknown as typeof fetch);
+
+    await expect(adapter.completeStream!({ messages }, () => {})).rejects.toThrow(/truncated JSON/);
+  });
+
+  it('rejects arguments that are not a JSON object', async () => {
+    const fetchMock = vi.fn(async () =>
+      jsonResponse({
+        choices: [
+          {
+            message: {
+              content: null,
+              tool_calls: [
+                { id: 'call_1', function: { name: 'read_workspace_file', arguments: '"src/a.ts"' } },
+              ],
+            },
+            finish_reason: 'tool_calls',
+          },
+        ],
+      }),
+    );
+
+    await expect(makeAdapter(fetchMock as unknown as typeof fetch).complete({ messages })).rejects.toThrow(
+      /malformed JSON/,
+    );
+  });
+
+  it('keeps a complete tool call even when the model stopped on length', async () => {
+    const fetchMock = vi.fn(async () =>
+      jsonResponse({
+        choices: [
+          {
+            message: {
+              content: null,
+              tool_calls: [
+                { id: 'call_1', function: { name: 'read_workspace_file', arguments: '{"path":"a.ts"}' } },
+              ],
+            },
+            finish_reason: 'length',
+          },
+        ],
+      }),
+    );
+
+    const result = await makeAdapter(fetchMock as unknown as typeof fetch).complete({ messages });
+    expect(result.toolCalls).toEqual([
+      { id: 'call_1', name: 'read_workspace_file', arguments: '{"path":"a.ts"}' },
+    ]);
+  });
+
+  it('hands the task to the next provider instead of replaying the broken tool call', async () => {
+    const broken = makeAdapter(
+      vi.fn(async () => jsonResponse(truncatedResponse)) as unknown as typeof fetch,
+      { id: 'openrouter', displayName: 'OpenRouter Free Router' },
+    );
+    const fallback = new FakeAdapter({
+      id: 'fallback',
+      handler: async () => makeCompletion('fallback', 'answered by the fallback provider'),
+    });
+    const orchestrator = new Orchestrator({
+      adapters: [broken, fallback],
+      chain: new FallbackChain(['openrouter', 'fallback']),
+    });
+
+    const result = await orchestrator.run(makeTask());
+
+    expect(result.providerId).toBe('fallback');
+    expect(result.completion.content).toBe('answered by the fallback provider');
+    expect(result.attempts.map((attempt) => [attempt.providerId, attempt.outcome, attempt.failureKind])).toEqual([
+      ['openrouter', 'failure', 'unavailable'],
+      ['fallback', 'success', undefined],
+    ]);
+    expect(result.handoffs.map((event) => `${event.fromProviderId}->${event.toProviderId}`)).toEqual([
+      'openrouter->fallback',
     ]);
   });
 });

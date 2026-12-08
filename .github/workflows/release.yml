@@ -126,10 +126,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Builds from main are rolling previews: marking them prerelease keeps
+          # GitHub from moving the "Latest" badge off the last real release.
+          case "$RELEASE_TAG" in
+            v*-main.*) PREVIEW="--prerelease" ;;
+            *) PREVIEW="" ;;
+          esac
           gh release create "$RELEASE_TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "Vektoris $RELEASE_TAG" \
+            $PREVIEW \
             --generate-notes || gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA"
       - name: Flatten release assets
         run: |

@@ -1,6 +1,6 @@
 {
   "name": "@vektoris/core-orchestrator",
-  "version": "1.1.4",
+  "version": "1.1.5",
   "private": true,
   "description": "Provider routing, failover and context-handoff engine for Vektoris",
   "type": "module",

@@ -1990,6 +1990,30 @@ kbd {
 
 .chat-panel {
   background: var(--panel);
+  /* The scroll container only exists while the panel is bounded: without this the
+     conversation grew past the overlay and the top of it became unreachable. */
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  position: relative;
+}
+
+.chat-jump {
+  position: absolute;
+  right: 18px;
+  bottom: 14px;
+  padding: 6px 11px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--panel-3);
+  color: var(--text);
+  font-size: 9px;
+  cursor: pointer;
+  box-shadow: 0 8px 20px rgb(0 0 0 / 45%);
+}
+
+.chat-jump:hover {
+  background: var(--panel-2);
 }
 
 .chat-header {
@@ -2037,6 +2061,7 @@ kbd {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 12px;

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ChatMessage,
   ChatSessionDetail,
@@ -88,6 +88,11 @@ export function ChatPanel({
   onAbort,
 }: ChatPanelProps) {
   const endRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  // New output only follows the end while the reader is already there; otherwise
+  // scrolling up to reread an earlier answer would be yanked back on every token.
+  const stuckRef = useRef(true);
+  const [stuck, setStuck] = useState(true);
   const messages = session?.messages ?? [];
   const isEmpty = messages.length === 0;
   const activeProvider = useMemo(
@@ -96,8 +101,29 @@ export function ChatPanel({
   );
 
   useEffect(() => {
+    if (!stuckRef.current) return;
     endRef.current?.scrollIntoView?.({ block: 'end' });
   }, [messages.length, streaming?.text]);
+
+  // A new conversation starts at its end even if the previous one was scrolled up.
+  useEffect(() => {
+    stuckRef.current = true;
+    setStuck(true);
+  }, [activeSessionId]);
+
+  const onScroll = useCallback(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    const near = element.scrollHeight - element.scrollTop - element.clientHeight < 48;
+    stuckRef.current = near;
+    setStuck(near);
+  }, []);
+
+  const jumpToEnd = useCallback(() => {
+    stuckRef.current = true;
+    setStuck(true);
+    endRef.current?.scrollIntoView?.({ block: 'end' });
+  }, []);
 
   return (
     <section className="panel chat-panel">
@@ -140,7 +166,7 @@ export function ChatPanel({
         </div>
       </header>
 
-      <div className="chat-scroll">
+      <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
         {isEmpty ? (
           <div className="chat-empty">
             <h3>Converse com a sua cadeia de IAs</h3>
@@ -196,6 +222,11 @@ export function ChatPanel({
         ) : null}
         <div ref={endRef} />
       </div>
+      {!stuck && !isEmpty ? (
+        <button type="button" className="chat-jump mono" onClick={jumpToEnd}>
+          ↓ ir para o fim
+        </button>
+      ) : null}
     </section>
   );
 }

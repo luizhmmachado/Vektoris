@@ -23,10 +23,12 @@ export function UtilityBar({
   onOpenSettings,
   onOpenRuntime,
 }: UtilityBarProps) {
-  const connected = Boolean(bridgeStatus?.running);
+  // The bridge listens on every launch, so `running` says nothing about a phone:
+  // only a live websocket (a connected client) means an Android is attached.
   const clients = bridgeStatus?.connectedClients ?? 0;
-  const lanLabel = connected
-    ? `Android conectado${clients > 0 ? ` · ${clients}` : ''}`
+  const phoneConnected = clients > 0;
+  const lanLabel = phoneConnected
+    ? `Android conectado${clients > 1 ? ` · ${clients}` : ''}`
     : 'Android desconectado';
 
   const used = Math.round((workspace.task.contextUsed / 1000) * 10) / 10;
@@ -43,7 +45,7 @@ export function UtilityBar({
           {workspace.root ? (
             <span className="utility-branch mono">⑂ {workspace.branch}</span>
           ) : null}
-          <span className={`utility-lan ${connected ? 'is-online' : ''}`}>
+          <span className={`utility-lan ${phoneConnected ? 'is-online' : ''}`}>
             <span className="dot" />
             {lanLabel}
           </span>

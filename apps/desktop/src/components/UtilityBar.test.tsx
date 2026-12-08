@@ -58,6 +58,18 @@ function render(bridgeStatus: BridgeStatus): string {
 }
 
 describe('UtilityBar', () => {
+  // The LAN bridge listens on every launch, so `running` alone used to read as
+  // 'Android conectado' on a desktop with no phone paired at all.
+  it('says Android is disconnected when no phone holds a session', () => {
+    expect(render(bridge({ connectedClients: 0 }))).toContain('Android desconectado');
+  });
+
+  it('says Android is connected once a phone session is live', () => {
+    const text = render(bridge({ connectedClients: 1 }));
+    expect(text).toContain('Android conectado');
+    expect(text).not.toContain('Android conectado ·');
+  });
+
   // Provider routing belongs to the settings drawer: with the chips in the
   // header the project path and the pairing button were squeezed into it.
   it('keeps the failover chain out of the header', () => {

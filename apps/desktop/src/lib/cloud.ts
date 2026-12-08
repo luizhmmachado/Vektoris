@@ -49,6 +49,19 @@ const tools: CompletionTool[] = [
 
 const MAX_LISTED_FILES = 200;
 const MAX_TOOL_ITERATIONS = 6;
+const MAX_TOOL_OUTPUT_CHARS = 16_000;
+
+/**
+ * Bounds a single tool result before it is persisted and resent to providers.
+ * A whole-file read or a repo-wide listing can reach hundreds of thousands of
+ * characters; keeping the head preserves most of the signal while leaving the
+ * follow-up turns inside small free-tier context windows.
+ */
+export function truncateToolOutput(output: string): string {
+  if (output.length <= MAX_TOOL_OUTPUT_CHARS) return output;
+  const omitted = output.length - MAX_TOOL_OUTPUT_CHARS;
+  return `${output.slice(0, MAX_TOOL_OUTPUT_CHARS)}\n[... ${omitted} characters truncated by Vektoris]`;
+}
 
 /** Placeholders replaced by Rust with values from the OS keyring. */
 const KEY_SENTINEL = '__vektoris_keyring__';
@@ -333,6 +346,13 @@ export async function runAgentTask(
 ): Promise<AgentRunResult> {
   options.signal?.throwIfAborted();
   const rustHttp = isTauri();
+  // In Tauri mode the webview never sees secrets: Rust swaps the sentinel for
+  // the keyring value, but only when one is actually stored. Building an
+  // adapter for a provider without a credential just makes it fail locally
+  // inside the Rust proxy, so such providers stay out of the chain entirely.
+  const keyringConfigured = new Set(
+    payload.credentials.filter((item) => item.configured).map((item) => item.providerId),
+  );
   const configured = new Map<string, string>();
   if (!rustHttp) {
     for (const credential of payload.credentials.filter((item) => item.configured)) {
@@ -373,9 +393,11 @@ export async function runAgentTask(
       }
     }
     const stored = configured.get(provider.id);
-    let apiKey = rustHttp && provider.requiresApiKey ? KEY_SENTINEL : stored;
+    const useKeyringSentinel =
+      rustHttp && provider.requiresApiKey && keyringConfigured.has(provider.id);
+    let apiKey = useKeyringSentinel ? KEY_SENTINEL : stored;
     let accountId: string | undefined =
-      rustHttp && provider.requiresAccountId ? ACCOUNT_SENTINEL : undefined;
+      useKeyringSentinel && provider.requiresAccountId ? ACCOUNT_SENTINEL : undefined;
     if (!rustHttp && provider.requiresAccountId && stored) {
       // The credential screen stores Account ID and token as "account:token".
       const separator = stored.indexOf(':');
@@ -571,7 +593,7 @@ export async function runAgentTask(
       try {
         const args = asJson(call.arguments);
         if (call.name === 'list_workspace_files') {
-          output = JSON.stringify(await api.listWorkspaceFiles());
+          output = JSON.stringify((await api.listWorkspaceFiles()).slice(0, MAX_LISTED_FILES));
         } else if (call.name === 'read_workspace_file') {
           const path = typeof args.path === 'string' ? args.path : '';
           output = await api.readWorkspaceFile(path);
@@ -596,11 +618,12 @@ export async function runAgentTask(
           error: error instanceof Error ? error.message : String(error),
         });
       }
-      messages.push({ role: 'tool', toolCallId: call.id, content: output });
+      const boundedOutput = truncateToolOutput(output);
+      messages.push({ role: 'tool', toolCallId: call.id, content: boundedOutput });
       await api.appendChatMessage({
         sessionId: options.sessionId,
         role: 'tool',
-        content: output,
+        content: boundedOutput,
         toolCallId: call.id,
         providerId: result.providerId,
         model: result.completion.model,

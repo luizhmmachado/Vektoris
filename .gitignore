@@ -40,5 +40,8 @@ graphify-out/
 apps/mobile/android/
 apps/mobile/ios/
 
+# Exported mobile web build (pnpm --filter @vektoris/mobile web:build)
+apps/mobile/dist-web/
+
 # Tauri generated schemas
 apps/desktop/src-tauri/gen/schemas/

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AppState,
   FlatList,
@@ -12,9 +12,8 @@ import {
   View,
   type AppStateStatus,
 } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import { CameraView, useCameraPermissions } from 'expo-camera';
 import { StatusBar } from 'expo-status-bar';
+import { Linking } from 'react-native';
 import {
   LanWebSocketTransport,
   type WebSocketLike,
@@ -36,6 +35,8 @@ import {
   stopNotificationService,
 } from 'vektoris-notifications';
 import { chatStyles } from './chatStyles';
+import { BrowserScanner, CameraScanner } from './src/qr';
+import { multiGet, multiRemove, setItem } from './src/storage';
 
 const colors = {
   bg: '#14171c',
@@ -49,10 +50,22 @@ const colors = {
   red: '#e97873',
   amber: '#d29922',
 };
-const CameraViewCompat = CameraView as unknown as ComponentType<any>;
+const isWeb = Platform.OS === 'web';
 
 function parsePairing(value: string): PairingPayload {
   return pairingPayloadSchema.parse(JSON.parse(value));
+}
+
+/** Public download used when the site points people at the Android app. */
+const APK_URL = 'https://github.com/luizhmmachado/Vektoris/releases/latest';
+
+/** Opens a link outside the app: a new tab on the web, the system browser natively. */
+function openInBrowser(url: string) {
+  if (isWeb) {
+    window.open(url, '_blank', 'noopener,noreferrer');
+    return;
+  }
+  void Linking.openURL(url).catch(() => undefined);
 }
 
 const STORAGE_KEYS = {
@@ -62,6 +75,7 @@ const STORAGE_KEYS = {
   patches: 'vektoris.mobile.patches.v1',
   notifications: 'vektoris.mobile.notifications.v1',
   route: 'vektoris.mobile.route.v1',
+  webNotice: 'vektoris.mobile.webNotice.v1',
 } as const;
 
 function parseStored<T>(value: string | null | undefined, fallback: T): T {
@@ -108,7 +122,6 @@ function ChatBubble({ message }: { message: SessionChatMessage }) {
 }
 
 export default function App() {
-  const [permission, requestPermission] = useCameraPermissions();
   const [scanning, setScanning] = useState(false);
   const [pairingText, setPairingText] = useState('');
   const [pairing, setPairing] = useState<PairingPayload | null>(null);
@@ -121,6 +134,7 @@ export default function App() {
   const [chat, setChat] = useState<ChatSessionDetail | null>(null);
   const [sending, setSending] = useState(false);
   const [restoring, setRestoring] = useState(true);
+  const [webNoticeDismissed, setWebNoticeDismissed] = useState(false);
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [notificationsEnabled, setNotificationsEnabled] = useState(true);
   const notificationsEnabledRef = useRef(true);
@@ -160,9 +174,7 @@ export default function App() {
   const persistNotificationPreference = async (enabled: boolean) => {
     notificationsEnabledRef.current = enabled;
     setNotificationsEnabled(enabled);
-    await AsyncStorage.setItem(STORAGE_KEYS.notifications, enabled ? 'true' : 'false').catch(
-      () => undefined,
-    );
+    await setItem(STORAGE_KEYS.notifications, enabled ? 'true' : 'false').catch(() => undefined);
   };
 
   const ensureAndroidNotificationPermission = async (): Promise<boolean> => {
@@ -184,6 +196,14 @@ export default function App() {
     announce = false,
   ): Promise<void> => {
     if (!notificationsEnabledRef.current) return;
+    if (isWeb) {
+      if (announce) {
+        addFeed(
+          'Notificações em segundo plano precisam do aplicativo Vektoris (APK no Android). O site só avisa com a página aberta.',
+        );
+      }
+      return;
+    }
     if (Platform.OS !== 'android' || !notificationsAvailable) {
       if (announce) addFeed('Notificações em segundo plano exigem o APK Android do Vektoris.');
       return;
@@ -335,11 +355,9 @@ export default function App() {
       setScanning(false);
       setConnectionError(null);
       if (options.persist !== false) {
-        await AsyncStorage.setItem(STORAGE_KEYS.pairing, JSON.stringify(nextPairing)).catch(
-          () => undefined,
-        );
+        await setItem(STORAGE_KEYS.pairing, JSON.stringify(nextPairing)).catch(() => undefined);
       }
-      await AsyncStorage.setItem(STORAGE_KEYS.route, url).catch(() => undefined);
+      await setItem(STORAGE_KEYS.route, url).catch(() => undefined);
       if (notificationsEnabledRef.current) {
         void startNotificationsFor(nextPairing);
       } else {
@@ -388,13 +406,10 @@ export default function App() {
     setSelectedPatch(null);
     setPairingText('');
     setConnectionError(null);
-    void AsyncStorage.multiRemove(Object.values(STORAGE_KEYS)).catch(() => undefined);
+    void multiRemove(Object.values(STORAGE_KEYS)).catch(() => undefined);
   };
 
-  const scan = async () => {
-    if (!permission?.granted) await requestPermission();
-    setScanning(true);
-  };
+  const scan = () => setScanning(true);
 
   const currentPatches = useMemo(
     () => patches.filter((patch) => patch.status === 'pending'),
@@ -427,7 +442,7 @@ export default function App() {
   useEffect(() => {
     let active = true;
     void (async () => {
-      const entries = await AsyncStorage.multiGet(Object.values(STORAGE_KEYS));
+      const entries = await multiGet(Object.values(STORAGE_KEYS));
       if (!active) return;
       const stored = Object.fromEntries(entries) as Record<string, string | null>;
       const notificationsOn = stored[STORAGE_KEYS.notifications] !== 'false';
@@ -437,6 +452,7 @@ export default function App() {
       setChat(parseStored<ChatSessionDetail | null>(stored[STORAGE_KEYS.chat], null));
       setPatches(parseStored<PatchSummary[]>(stored[STORAGE_KEYS.patches], []));
       preferredUrlRef.current = stored[STORAGE_KEYS.route] ?? null;
+      setWebNoticeDismissed(stored[STORAGE_KEYS.webNotice] === 'true');
       const rawPairing = stored[STORAGE_KEYS.pairing];
       if (rawPairing) {
         try {
@@ -444,7 +460,7 @@ export default function App() {
           setPairing(saved);
           await connect(saved, { persist: false, silent: true }).catch(() => undefined);
         } catch {
-          await AsyncStorage.removeItem(STORAGE_KEYS.pairing).catch(() => undefined);
+          await multiRemove([STORAGE_KEYS.pairing]).catch(() => undefined);
         }
       }
     })()
@@ -458,7 +474,11 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const applyVisibility = (state: AppStateStatus) => setAppVisible(state === 'active');
+    // The notification service is a native foreground service, so a browser has
+    // nothing to tell; calling through `setAppVisible` is a no-op without it.
+    const applyVisibility = (state: AppStateStatus) => {
+      if (!isWeb) setAppVisible(state === 'active');
+    };
     applyVisibility(AppState.currentState);
     const subscription = AppState.addEventListener('change', applyVisibility);
     return () => subscription.remove();
@@ -466,19 +486,17 @@ export default function App() {
 
   useEffect(() => {
     if (restoring) return;
-    void AsyncStorage.setItem(STORAGE_KEYS.sessions, JSON.stringify(sessions)).catch(
-      () => undefined,
-    );
+    void setItem(STORAGE_KEYS.sessions, JSON.stringify(sessions)).catch(() => undefined);
   }, [sessions, restoring]);
 
   useEffect(() => {
     if (restoring) return;
-    void AsyncStorage.setItem(STORAGE_KEYS.chat, JSON.stringify(chat)).catch(() => undefined);
+    void setItem(STORAGE_KEYS.chat, JSON.stringify(chat)).catch(() => undefined);
   }, [chat, restoring]);
 
   useEffect(() => {
     if (restoring) return;
-    void AsyncStorage.setItem(STORAGE_KEYS.patches, JSON.stringify(patches)).catch(() => undefined);
+    void setItem(STORAGE_KEYS.patches, JSON.stringify(patches)).catch(() => undefined);
   }, [patches, restoring]);
 
   useEffect(() => {
@@ -495,30 +513,43 @@ export default function App() {
     [],
   );
 
+  // A browser cannot run the background notification service and cannot hold a
+  // camera preview the way the APK does, so the site says which app covers that.
+  const notificationsOnThisPlatform = !isWeb && notificationsAvailable;
+  const showWebNotice = isWeb && !webNoticeDismissed && !scanning;
+
+  const dismissWebNotice = () => {
+    setWebNoticeDismissed(true);
+    void setItem(STORAGE_KEYS.webNotice, 'true').catch(() => undefined);
+  };
+
+  const onScanned = (data: string) => {
+    try {
+      void connect(parsePairing(data)).catch(() => undefined);
+    } catch {
+      setConnectionError('O QR não contém um payload de pareamento do Vektoris.');
+      addFeed('O QR não contém um payload do Vektoris.');
+    }
+  };
+
   if (scanning) {
     return (
       <View style={styles.camera}>
-        <CameraViewCompat
-          style={StyleSheet.absoluteFillObject}
-          onBarcodeScanned={({ data }: { data: string }) => {
-            try {
-              void connect(parsePairing(data)).catch(() => undefined);
-            } catch {
-              setConnectionError('O QR não contém um payload de pareamento do Vektoris.');
-              addFeed('O QR não contém um payload do Vektoris.');
-            }
-          }}
-          barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
-        />
-        <View style={styles.cameraHint}>
-          <Text style={styles.title}>Escanear QR do desktop</Text>
-          <Text style={styles.muted}>
-            Aponte para o código exibido em Vektoris → Gerenciar IAs → Runtime.
-          </Text>
-          <Pressable style={styles.secondary} onPress={() => setScanning(false)}>
-            <Text style={styles.text}>Cancelar</Text>
-          </Pressable>
-        </View>
+        {isWeb ? (
+          <View style={styles.cameraHint}>
+            <Text style={styles.title}>Ler o QR do desktop</Text>
+            <Text style={styles.muted}>
+              Aponte a câmera para o código exibido em Vektoris → Gerenciar IAs → Runtime.
+            </Text>
+            <View style={{ height: 16 }} />
+            <BrowserScanner onScanned={onScanned} />
+            <Pressable style={styles.secondary} onPress={() => setScanning(false)}>
+              <Text style={styles.text}>Cancelar</Text>
+            </Pressable>
+          </View>
+        ) : (
+          <CameraScanner onScanned={onScanned} />
+        )}
         <StatusBar style="light" />
       </View>
     );
@@ -527,13 +558,35 @@ export default function App() {
   return (
     <View style={styles.screen}>
       <StatusBar style="light" />
+      {showWebNotice ? (
+        <View style={styles.webNotice}>
+          <Text style={styles.webNoticeText}>
+            Você está no site. Para instalar como aplicativo (câmera nativa e avisos em segundo
+            plano), use o APK do Vektoris no Android.
+          </Text>
+          <View style={styles.noticeActions}>
+            <Pressable
+              accessibilityRole="link"
+              onPress={() => void openInBrowser(APK_URL)}
+              style={styles.noticeLink}
+            >
+              <Text style={styles.noticeLinkText}>Baixar o APK</Text>
+            </Pressable>
+            <Pressable onPress={dismissWebNotice} style={styles.noticeLink}>
+              <Text style={styles.muted}>Agora não</Text>
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
       <View style={styles.header}>
         <View style={styles.brandRow}>
           <View style={styles.brandMark}>
             <Text style={styles.brandMarkText}>V</Text>
           </View>
           <View>
-            <Text style={styles.kicker}>VEKTORIS / CELULAR</Text>
+            <Text style={styles.kicker}>
+              {isWeb ? 'VEKTORIS / CELULAR · SITE' : 'VEKTORIS / CELULAR'}
+            </Text>
             <Text style={styles.title}>{pairing?.workspaceName ?? 'Pareamento local'}</Text>
           </View>
         </View>
@@ -555,12 +608,12 @@ export default function App() {
           <View
             style={[
               styles.notificationDot,
-              notificationsEnabled && notificationsAvailable && styles.notificationDotOn,
+              notificationsEnabled && notificationsOnThisPlatform && styles.notificationDotOn,
             ]}
           />
           <Text style={styles.notificationText}>
-            {!notificationsAvailable
-              ? 'Notificações em segundo plano exigem o APK Android'
+            {!notificationsOnThisPlatform
+              ? 'Notificações em segundo plano exigem o aplicativo (APK no Android)'
               : notificationsEnabled
                 ? 'Notificações ativas · avisamos quando a IA concluir'
                 : 'Notificações desligadas · toque para ativar'}
@@ -595,11 +648,16 @@ export default function App() {
         <View style={styles.card}>
           <Text style={styles.section}>Conectar ao desktop</Text>
           <Text style={styles.muted}>
-            Escaneie o QR em Gerenciar IAs → Runtime ou cole o payload JSON.
+            {isWeb
+              ? 'Escaneie o QR em Vektoris → Gerenciar IAs → Runtime, ou cole o payload JSON.'
+              : 'Escaneie o QR em Gerenciar IAs → Runtime ou cole o payload JSON.'}
           </Text>
           {connectionError ? <Text style={styles.offlineText}>{connectionError}</Text> : null}
+
           <Pressable style={styles.primary} onPress={() => void scan()}>
-            <Text style={styles.buttonText}>Escanear QR code</Text>
+            <Text style={styles.buttonText}>
+              {isWeb ? 'Ler o QR com a câmera' : 'Escanear QR code'}
+            </Text>
           </Pressable>
           <TextInput
             value={pairingText}
@@ -926,6 +984,18 @@ const styles = StyleSheet.create({
   notificationDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: colors.muted },
   notificationDotOn: { backgroundColor: colors.green },
   notificationText: { color: colors.muted, fontSize: 11, flex: 1 },
+  webNotice: {
+    borderColor: colors.line,
+    borderWidth: 1,
+    borderRadius: 10,
+    backgroundColor: colors.panel,
+    padding: 12,
+    marginBottom: 14,
+  },
+  webNoticeText: { color: colors.muted, fontSize: 12, lineHeight: 18 },
+  noticeActions: { flexDirection: 'row', gap: 16, marginTop: 8 },
+  noticeLink: { paddingVertical: 2 },
+  noticeLinkText: { color: colors.accent, fontWeight: '600', fontSize: 12 },
   routeHint: {
     color: colors.muted,
     fontSize: 10,

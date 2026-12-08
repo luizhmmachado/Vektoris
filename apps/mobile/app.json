@@ -18,6 +18,10 @@
       ]
     },
     "plugins": ["expo-camera", "./plugins/withCleartextTraffic"],
+    "web": {
+      "bundler": "metro",
+      "output": "single"
+    },
     "extra": {
       "eas": {
         "projectId": "0b7b6e7f-a64a-4742-9e51-9cbfbf708653"

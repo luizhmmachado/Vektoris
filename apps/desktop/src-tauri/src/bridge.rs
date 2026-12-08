@@ -71,6 +71,9 @@ pub struct PairingPayload {
     pub session_token: String,
     pub workspace_name: String,
     pub expires_at: String,
+    /// Omitted when absent: the QR code is JSON parsed by the phone, and a
+    /// literal `null` used to make older clients reject the whole payload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<String>,
     /// Always-reachable alternates (a Tailscale 100.x address or an explicit
     /// host set through `VEKTORIS_BRIDGE_HOSTS`). The phone tries them after

@@ -132,6 +132,21 @@ export function nextPatchId(patches: PatchRecord[], currentId: string, direction
   return patches[target]?.id ?? currentId;
 }
 
+/**
+ * Returns the next patch that still needs review, starting after `currentId` and
+ * wrapping around the list. Returns null when nothing else is pending, which lets
+ * the caller clear the review pane once the queue is empty.
+ */
+export function nextPendingPatchId(patches: PatchRecord[], currentId: string): string | null {
+  const index = patches.findIndex((patch) => patch.id === currentId);
+  const start = index === -1 ? 0 : index + 1;
+  const ordered = [...patches.slice(start), ...patches.slice(0, start)];
+  const next = ordered.find(
+    (patch) => patch.id !== currentId && patch.status === 'pending' && !patch.appliedAt,
+  );
+  return next?.id ?? null;
+}
+
 export function patchLabel(patch: PatchRecord): string {
   switch (patch.changeType) {
     case 'added':

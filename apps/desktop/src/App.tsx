@@ -27,7 +27,13 @@ import {
   onToast,
   onUsage,
 } from './lib/api';
-import { findPatch, nextPatchId, selectedHunkIds, summarizePatches } from './lib/review';
+import {
+  findPatch,
+  nextPatchId,
+  nextPendingPatchId,
+  selectedHunkIds,
+  summarizePatches,
+} from './lib/review';
 import { runAgentTask } from './lib/cloud';
 import { notifyAssistantComplete } from './lib/notifications';
 import type {
@@ -55,6 +61,11 @@ function toSummary(detail: ChatSessionDetail): ChatSessionSummary {
 }
 
 const MAX_TEXT_OUTPUT = 40000;
+
+// Sentinel used when the review queue is exhausted. `findPatch(null)` falls back to
+// the first patch, which would keep a resolved change on screen; an explicit marker
+// lets the pane show the empty state instead.
+const NO_PATCH = '__none__';
 
 function decodeBase64(value: string): Uint8Array {
   const binary = atob(value);
@@ -395,7 +406,39 @@ export function App() {
 
   const patches = payload?.patches ?? [];
   const stats = useMemo(() => summarizePatches(patches), [patches]);
-  const patch = useMemo(() => findPatch(patches, selectedId), [patches, selectedId]);
+  const patch = useMemo(
+    () => (selectedId === NO_PATCH ? null : findPatch(patches, selectedId)),
+    [patches, selectedId],
+  );
+
+  // Follow decisions that leave the review queue on their own, such as a tap on the
+  // companion app. When the open patch stops being pending, the pane advances to the
+  // next one instead of showing a change that was already resolved.
+  const previousPendingIds = useRef<string[]>([]);
+  const suppressPendingAdvance = useRef(0);
+
+  useEffect(() => {
+    const pendingIds = patches
+      .filter((entry) => entry.status === 'pending' && !entry.appliedAt)
+      .map((entry) => entry.id);
+    const previous = previousPendingIds.current;
+    previousPendingIds.current = pendingIds;
+
+    if (selectedId === NO_PATCH) {
+      // The queue was empty and new work arrived; reopen review at its first item.
+      const firstPending = pendingIds[0];
+      if (firstPending) {
+        setSelectedId(firstPending);
+      }
+      return;
+    }
+    if (!selectedId || suppressPendingAdvance.current > 0) {
+      return;
+    }
+    if (previous.includes(selectedId) && !pendingIds.includes(selectedId)) {
+      setSelectedId(nextPendingPatchId(patches, selectedId) ?? NO_PATCH);
+    }
+  }, [patches, selectedId]);
 
   const credentials = payload?.credentials ?? [];
   const chain = payload?.chain ?? { entries: [] };
@@ -470,8 +513,19 @@ export function App() {
     if (!patch) {
       return;
     }
+    // Approving the last hunk also marks the patch as approved, but the user still
+    // has to apply it, so keep the pane here and let the apply step advance. Denying
+    // every hunk rejects the patch, which should move on like the reject button.
+    const holdsAdvance = decision === 'approved';
+    if (holdsAdvance) {
+      suppressPendingAdvance.current += 1;
+    }
     void runAction(async () => {
       await api.decideHunk(patch.id, hunkId, decision);
+    }).finally(() => {
+      if (holdsAdvance) {
+        suppressPendingAdvance.current -= 1;
+      }
     });
   };
 
@@ -479,8 +533,14 @@ export function App() {
     if (!patch) {
       return;
     }
+    const decidedId = patch.id;
     void runAction(async () => {
-      await api.decidePatch(patch.id, decision);
+      await api.decidePatch(decidedId, decision);
+      // Approving or denying ends this review, so the pane moves to whatever is
+      // still pending instead of leaving the resolved patch on screen.
+      if (decision !== 'reset') {
+        setSelectedId(nextPendingPatchId(patches, decidedId) ?? NO_PATCH);
+      }
       setToast({
         kind: 'info',
         message: `Patch ${decision === 'approve' ? 'aprovado' : 'recusado'}`,
@@ -496,11 +556,15 @@ export function App() {
       setToast({ kind: 'info', message: `${patch.filePath} já foi aplicado.` });
       return;
     }
+    const appliedId = patch.id;
     void runAction(async () => {
       if (selectedHunkIds(patch).length === 0) {
-        await api.decidePatch(patch.id, 'approve');
+        await api.decidePatch(appliedId, 'approve');
       }
-      const outcome = await api.applyPatch(patch.id);
+      const outcome = await api.applyPatch(appliedId);
+      // Once written, the change leaves the review queue and the next pending
+      // patch takes its place in the pane.
+      setSelectedId(nextPendingPatchId(patches, appliedId) ?? NO_PATCH);
       setToast({
         kind: 'success',
         message: `${outcome.filePath} aplicado (${outcome.appliedHunks} trechos)`,

@@ -3,6 +3,7 @@ import {
   decisionFor,
   findPatch,
   nextPatchId,
+  nextPendingPatchId,
   selectedHunkIds,
   summarizePatches,
   withHunkDecision,
@@ -106,5 +107,25 @@ describe('review state', () => {
     expect(findPatch([], null)).toBeNull();
     expect(nextPatchId(patches, 'patch_1', -1)).toBe('patch_3');
     expect(nextPatchId(patches, 'patch_3', 1)).toBe('patch_1');
+  });
+
+  it('moves to the next pending patch and wraps around', () => {
+    const applied: PatchRecord = {
+      ...patch('patch_4'),
+      status: 'approved',
+      appliedAt: new Date().toISOString(),
+    };
+    const patches = [
+      patch('patch_1'),
+      withPatchDecision(patch('patch_2'), 'approve'),
+      patch('patch_3'),
+      applied,
+    ];
+
+    expect(nextPendingPatchId(patches, 'patch_1')).toBe('patch_3');
+    expect(nextPendingPatchId(patches, 'patch_3')).toBe('patch_1');
+    expect(nextPendingPatchId(patches, 'patch_2')).toBe('patch_3');
+    expect(nextPendingPatchId(patches, 'patch_4')).toBe('patch_1');
+    expect(nextPendingPatchId([patch('patch_1')], 'patch_1')).toBeNull();
   });
 });

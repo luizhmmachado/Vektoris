@@ -524,6 +524,9 @@ export default function App() {
   };
 
   const onScanned = (data: string) => {
+    // Leave the camera either way: a rejected code has to explain itself on the
+    // pairing screen instead of freezing on a preview that keeps scanning.
+    setScanning(false);
     try {
       void connect(parsePairing(data)).catch(() => undefined);
     } catch {

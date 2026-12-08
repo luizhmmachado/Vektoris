@@ -217,6 +217,27 @@ function persistedHealth(records: ProviderHealthRecord[]): PersistedProviderHeal
   }));
 }
 
+/**
+ * Tool calls and their (often huge) file outputs from earlier turns are dropped:
+ * only the current turn keeps them. Resending them overflows the context window of
+ * small free-tier providers, which then reject every follow-up prompt.
+ */
+export function compactHistory(history: StoredChatMessage[]): StoredChatMessage[] {
+  let lastUser = -1;
+  history.forEach((message, index) => {
+    if (message.role === 'user') lastUser = index;
+  });
+  return history.filter((message, index) => {
+    if (index >= lastUser) return true;
+    if (message.role === 'tool') return false;
+    if (message.role === 'assistant') {
+      const hasToolCalls = Array.isArray(message.toolCalls) && message.toolCalls.length > 0;
+      return !hasToolCalls && Boolean(message.content?.trim());
+    }
+    return true;
+  });
+}
+
 function protocolMessage(message: StoredChatMessage): ChatMessage | null {
   if (message.role === 'system') return null;
   if (message.role === 'tool') {
@@ -392,7 +413,7 @@ export async function runAgentTask(
       .filter((entry) => entry.model)
       .map((entry) => [entry.providerId, entry.model as string]),
   );
-  const history = options.history.flatMap((message) => {
+  const history = compactHistory(options.history).flatMap((message) => {
     const converted = protocolMessage(message);
     return converted === null ? [] : [converted];
   });

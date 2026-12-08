@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { PendingPatch } from '@vektoris/shared-protocol';
 import {
   FallbackChain,
   HandoffEngine,
@@ -182,5 +183,39 @@ describe('orchestrator failover with context handoff', () => {
     expect(result.providerId).toBe('groq');
     expect(result.attempts.map((attempt) => attempt.outcome)).toEqual(['failure', 'success']);
     expect(result.attempts[0]?.failureKind).toBe('content_filtered');
+  });
+
+  it('still fails over when a staged patch cannot be serialized into the snapshot', async () => {
+    const drifted = {
+      ...makePatch(),
+      hunkDecisionSource: 'review',
+    } as unknown as PendingPatch;
+    const broken = new FakeAdapter({
+      id: 'openrouter',
+      handler: async () => {
+        throw new ProviderFailure('unavailable', 'OpenRouter dropped the response', {
+          providerId: 'openrouter',
+        });
+      },
+    });
+    const fallback = new FakeAdapter({ id: 'fallback' });
+    const warnings: string[] = [];
+    const orchestrator = new Orchestrator({
+      chain: new FallbackChain(['openrouter', 'fallback']),
+      adapters: [broken, fallback],
+      logger: {
+        debug: () => undefined,
+        info: () => undefined,
+        error: () => undefined,
+        warn: (message) => warnings.push(message),
+      },
+    });
+
+    const result = await orchestrator.run(makeTask({ stagedPatches: [drifted] }));
+
+    expect(result.providerId).toBe('fallback');
+    expect(result.snapshot?.stagedPatches).toEqual([]);
+    expect(result.handoffs).toHaveLength(1);
+    expect(warnings.some((message) => message.includes('retrying without them'))).toBe(true);
   });
 });

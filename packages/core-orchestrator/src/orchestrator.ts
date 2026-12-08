@@ -12,7 +12,7 @@ import {
   type ProviderFailureKind,
 } from './errors.js';
 import { FallbackChain } from './fallback-chain.js';
-import { HandoffEngine, type RepositoryContext } from './handoff.js';
+import { HandoffEngine, type HandoffInput, type RepositoryContext } from './handoff.js';
 import { ProviderHealthRegistry } from './health.js';
 import { noopLogger, type Logger } from './logger.js';
 import type { CompletionDelta, CompletionRequest, CompletionResult, LLMProviderAdapter } from './types.js';
@@ -186,6 +186,24 @@ export class Orchestrator {
     this.onAttempt?.(attempt);
   }
 
+  /**
+   * A snapshot that fails to serialize must never block the failover itself: the next
+   * provider still receives the full message history, only the staged-patch summary is
+   * dropped. Without this, one schema drift (a new field the protocol does not know
+   * yet) turns a single provider failure into a hard error for the whole run.
+   */
+  private buildSnapshot(input: HandoffInput, providerId: string): HandoffSnapshot {
+    try {
+      return this.handoff.createSnapshot(input);
+    } catch (error) {
+      this.logger.warn(
+        `Handoff snapshot for ${providerId} could not be serialized with its staged patches; retrying without them`,
+        { error: error instanceof Error ? error.message : String(error) },
+      );
+      return this.handoff.createSnapshot({ ...input, stagedPatches: [] });
+    }
+  }
+
   async run(task: OrchestratorTask, options: OrchestratorRunOptions = {}): Promise<TaskRunResult> {
     const attempts: AttemptRecord[] = [];
     const handoffs: HandoffEvent[] = [];
@@ -310,21 +328,24 @@ export class Orchestrator {
           retryAfterMs: failure.retryAfterMs,
         });
 
-        snapshot = this.handoff.createSnapshot({
-          taskId: task.taskId,
-          goal: task.goal,
-          messages: task.messages,
-          repository: task.repository,
-          ...(task.constraints === undefined ? {} : { constraints: task.constraints }),
-          ...(task.stagedPatches === undefined ? {} : { stagedPatches: task.stagedPatches }),
-          ...(task.pendingInstructions === undefined
-            ? {}
-            : { pendingInstructions: task.pendingInstructions }),
-          lastProviderId: providerId,
-          reason: failure.handoffReason,
-          lastError: failure.message,
-          attempt: failureCount,
-        });
+        snapshot = this.buildSnapshot(
+          {
+            taskId: task.taskId,
+            goal: task.goal,
+            messages: task.messages,
+            repository: task.repository,
+            ...(task.constraints === undefined ? {} : { constraints: task.constraints }),
+            ...(task.stagedPatches === undefined ? {} : { stagedPatches: task.stagedPatches }),
+            ...(task.pendingInstructions === undefined
+              ? {}
+              : { pendingInstructions: task.pendingInstructions }),
+            lastProviderId: providerId,
+            reason: failure.handoffReason,
+            lastError: failure.message,
+            attempt: failureCount,
+          },
+          providerId,
+        );
 
         const nextProviderId = this.findNextAvailable(candidates, index + 1);
         const event = this.handoff.createEvent(snapshot, nextProviderId);

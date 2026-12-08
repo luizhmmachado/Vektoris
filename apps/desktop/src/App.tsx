@@ -148,10 +148,14 @@ export function App() {
   }, [refresh]);
 
   useEffect(() => {
-    void api
-      .bridgeStatus()
-      .then(setBridgeStatus)
-      .catch(() => undefined);
+    const poll = () =>
+      void api
+        .bridgeStatus()
+        .then(setBridgeStatus)
+        .catch(() => undefined);
+    poll();
+    const timer = window.setInterval(poll, 3000);
+    return () => window.clearInterval(timer);
   }, []);
 
   useEffect(() => {
@@ -485,7 +489,11 @@ export function App() {
   };
 
   const handleApply = () => {
-    if (!patch) {
+    if (!patch || busy) {
+      return;
+    }
+    if (patch.appliedAt) {
+      setToast({ kind: 'info', message: `${patch.filePath} já foi aplicado.` });
       return;
     }
     void runAction(async () => {
@@ -726,7 +734,7 @@ export function App() {
       if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) {
         return;
       }
-      if (event.key === 'Escape' && patch) {
+      if (event.key === 'Escape' && patch && !busy && !patch.appliedAt) {
         event.preventDefault();
         handlePatchDecision('deny');
       }

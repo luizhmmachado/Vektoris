@@ -543,14 +543,18 @@ async fn handle_command(context: &ServerContext, socket: &mut WebSocket, raw: &s
             });
             match result {
                 Ok(patch) => {
-                    context
-                        .hub
-                        .publish(json!({ "type": "patch_updated", "patch": patch }));
+                    crate::commands::publish_patch_decision(
+                        &context.app,
+                        &context.state,
+                        decision,
+                        &patch,
+                    );
                 }
                 Err(error) => send_error(socket, None, "patch_update_failed", &error).await,
             }
         }
         "approve_all" => {
+            let mut decided = Vec::new();
             if let Ok(mut patches) = context.state.lock_patches() {
                 let ids: Vec<String> = patches
                     .list()
@@ -559,14 +563,21 @@ async fn handle_command(context: &ServerContext, socket: &mut WebSocket, raw: &s
                     .map(|patch| patch.id.clone())
                     .collect();
                 for id in ids {
-                    let _ = patches.decide_patch(
-                        &id,
-                        vektoris_core::patch::PatchStatus::Approved,
-                        None,
-                    );
+                    if let Ok(patch) =
+                        patches.decide_patch(&id, vektoris_core::patch::PatchStatus::Approved, None)
+                    {
+                        decided.push(patch.clone());
+                    }
                 }
-                publish_state(&context.hub, &context.state);
             }
+            for patch in &decided {
+                context
+                    .state
+                    .inner
+                    .bridge
+                    .publish(json!({ "type": "patch_updated", "patch": patch }));
+            }
+            crate::commands::emit_patches(&context.app, &context.state);
         }
         "new_chat_session" => {
             let workspace_root = context

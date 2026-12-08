@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AppState,
+  ActivityIndicator,
   FlatList,
   PermissionsAndroid,
   Platform,
@@ -172,6 +173,7 @@ export default function App() {
   const [chat, setChat] = useState<ChatSessionDetail | null>(null);
   const [sending, setSending] = useState(false);
   const [restoring, setRestoring] = useState(true);
+  const [connecting, setConnecting] = useState(false);
   const [webNoticeDismissed, setWebNoticeDismissed] = useState(false);
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [notificationsEnabled, setNotificationsEnabled] = useState(true);
@@ -318,7 +320,14 @@ export default function App() {
         ),
       );
     }
-    if (event.type === 'patches_updated') setPatches(event.patches);
+    if (event.type === 'patches_updated') {
+      setPatches(event.patches);
+      setSelectedPatch((current) => {
+        if (!current) return current;
+        const fresh = event.patches.find((patch) => patch.id === current.id);
+        return fresh ? { ...current, status: fresh.status } : current;
+      });
+    }
     if (event.type === 'patch_updated') {
       setSelectedPatch(event.patch);
       setPatches((current) =>
@@ -346,6 +355,19 @@ export default function App() {
   const connect = async (
     nextPairing: PairingPayload,
     options: { persist?: boolean; silent?: boolean } = {},
+  ) => {
+    if (options.silent) return connectToDesktop(nextPairing, options);
+    setConnecting(true);
+    try {
+      await connectToDesktop(nextPairing, options);
+    } finally {
+      setConnecting(false);
+    }
+  };
+
+  const connectToDesktop = async (
+    nextPairing: PairingPayload,
+    options: { persist?: boolean; silent?: boolean },
   ) => {
     if (!options.silent) reconnectAttempt.current = 0;
     manualStop.current = false;
@@ -683,7 +705,14 @@ export default function App() {
           <Text style={styles.muted}>Carregando a última conversa deste celular.</Text>
         </View>
       ) : null}
-      {!connected && pairing ? (
+      {connecting && !connected ? (
+        <View style={styles.card}>
+          <ActivityIndicator size="large" color={colors.muted} />
+          <Text style={styles.section}>Conectando ao desktop…</Text>
+          <Text style={styles.muted}>Procurando o computador na rede local e na tailnet.</Text>
+        </View>
+      ) : null}
+      {!connected && !connecting && pairing ? (
         <View style={styles.card}>
           <Text style={styles.section}>Sem conexão com o desktop</Text>
           <Text style={styles.muted}>
@@ -701,7 +730,7 @@ export default function App() {
           </Pressable>
         </View>
       ) : null}
-      {!connected && !pairing && !restoring ? (
+      {!connected && !connecting && !pairing && !restoring ? (
         <View style={styles.card}>
           <Text style={styles.section}>Conectar ao desktop</Text>
           <Text style={styles.muted}>

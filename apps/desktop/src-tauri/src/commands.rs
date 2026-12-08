@@ -59,7 +59,7 @@ fn parse_patch_status(value: &str) -> Result<PatchStatus, String> {
     }
 }
 
-fn emit_patches(app: &AppHandle, state: &AppState) {
+pub(crate) fn emit_patches(app: &AppHandle, state: &AppState) {
     if let Ok(patches) = state.lock_patches() {
         let _ = app.emit(
             EVENT_PATCHES,
@@ -67,6 +67,52 @@ fn emit_patches(app: &AppHandle, state: &AppState) {
         );
     }
     crate::bridge::publish_state(&state.inner.bridge, state);
+}
+
+/// Sends the full patch to the companion app so an open diff refreshes its hunk
+/// decisions, then refreshes the summary lists on both clients.
+fn publish_patch_record(app: &AppHandle, state: &AppState, patch: &PatchRecord) {
+    state.inner.bridge.publish(serde_json::json!({
+        "type": "patch_updated",
+        "patch": patch,
+    }));
+    emit_patches(app, state);
+}
+
+/// A review decision is made by either the desktop window or the companion app, but it
+/// must always reach both. Every entry point funnels through here so the window event,
+/// the bridge broadcast and the timeline stay in sync no matter where the tap happened.
+pub(crate) fn publish_patch_decision(
+    app: &AppHandle,
+    state: &AppState,
+    status: PatchStatus,
+    patch: &PatchRecord,
+) {
+    let task_id = state
+        .lock_workspace()
+        .map(|workspace| workspace.task.id.clone())
+        .unwrap_or_else(|_| "0000".to_string());
+    push_timeline(
+        state,
+        TimelineEntry::new(
+            &task_id,
+            "patch",
+            match status {
+                PatchStatus::Approved => format!("Approved {}", patch.file_path),
+                PatchStatus::Denied => format!("Denied {}", patch.file_path),
+                PatchStatus::Pending => format!("Reset review for {}", patch.file_path),
+            },
+        )
+        .with_provider(
+            patch
+                .provider_id
+                .clone()
+                .unwrap_or_else(|| "local".to_string()),
+        ),
+    );
+    // Send the full record first so the companion app can refresh the open diff,
+    // then the summary list for clients that only track the review queue.
+    publish_patch_record(app, state, patch);
 }
 
 fn emit_timeline(app: &AppHandle, entry: &TimelineEntry) {
@@ -180,7 +226,7 @@ pub fn decide_hunk(
             .map_err(|error| error.to_string())?
             .clone()
     };
-    emit_patches(&app, &state);
+    publish_patch_record(&app, &state, &patch);
     Ok(patch)
 }
 
@@ -201,26 +247,7 @@ pub fn decide_patch(
             .clone()
     };
 
-    let task_id = state.lock_workspace()?.task.id.clone();
-    push_timeline(
-        &state,
-        TimelineEntry::new(
-            &task_id,
-            "patch",
-            match status {
-                PatchStatus::Approved => format!("Approved {}", patch.file_path),
-                PatchStatus::Denied => format!("Denied {}", patch.file_path),
-                PatchStatus::Pending => format!("Reset review for {}", patch.file_path),
-            },
-        )
-        .with_provider(
-            patch
-                .provider_id
-                .clone()
-                .unwrap_or_else(|| "local".to_string()),
-        ),
-    );
-    emit_patches(&app, &state);
+    publish_patch_decision(&app, &state, status, &patch);
     Ok(patch)
 }
 
@@ -269,9 +296,10 @@ pub fn apply_patch(
             "waiting_for_permission".to_string()
         };
     }
-    if remaining == 0 {
-        sync_shadow_baseline(&state);
-    }
+    // Every applied file must reach the shadow baseline right away. Waiting for the
+    // last patch left the baseline behind, so the next CLI run diffed against a file
+    // that predates the applied change and staged a duplicate patch for it.
+    sync_shadow_baseline(&state);
 
     emit_patches(&app, &state);
     emit_status(&app, &state);
@@ -306,9 +334,7 @@ pub fn apply_all(app: AppHandle, state: State<'_, AppState>) -> Result<Vec<Apply
             "waiting_for_permission".to_string()
         };
     }
-    if remaining == 0 {
-        sync_shadow_baseline(&state);
-    }
+    sync_shadow_baseline(&state);
     emit_patches(&app, &state);
     emit_status(&app, &state);
     Ok(outcomes)

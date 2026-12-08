@@ -57,6 +57,27 @@ describe('OpenAiCompatibleAdapter request/response mapping', () => {
     expect(JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string).stream).toBe(true);
   });
 
+  it('keeps parallel streaming tool calls separate by their delta index', async () => {
+    const encoder = new TextEncoder();
+    const chunk = (delta: unknown) =>
+      `data: ${JSON.stringify({ model: 'stream-model', choices: [{ delta }] })}\n\n`;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(chunk({ tool_calls: [{ index: 0, id: 'call_1', function: { name: 'read_workspace_file', arguments: '{"path":"src/' } }] })));
+        controller.enqueue(encoder.encode(chunk({ tool_calls: [{ index: 1, id: 'call_2', function: { name: 'read_workspace_file', arguments: '{"path":"src/b.ts"}' } }] })));
+        controller.enqueue(encoder.encode(chunk({ tool_calls: [{ index: 0, function: { arguments: 'a.ts"}' } }] })));
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+        controller.close();
+      },
+    });
+    const fetchMock = vi.fn(async () => new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+    const result = await makeAdapter(fetchMock as unknown as typeof fetch).completeStream!({ messages }, () => {});
+    expect(result.toolCalls).toEqual([
+      { id: 'call_1', name: 'read_workspace_file', arguments: '{"path":"src/a.ts"}' },
+      { id: 'call_2', name: 'read_workspace_file', arguments: '{"path":"src/b.ts"}' },
+    ]);
+  });
+
   it('builds an OpenAI-compatible chat request and normalizes the response', async () => {
     const fetchMock = vi.fn(async () =>
       jsonResponse({

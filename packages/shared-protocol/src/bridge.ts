@@ -321,7 +321,12 @@ export const pairingPayloadSchema = z
     sessionToken: nonEmptyStringSchema,
     workspaceName: nonEmptyStringSchema,
     expiresAt: isoDateTimeSchema,
-    fingerprint: nonEmptyStringSchema.optional(),
+    /**
+     * Optional desktop identity. Serialized as `null` by bridges that predate
+     * the omission, so `null` has to mean "absent": a scanned QR must never be
+     * rejected just because the field is empty.
+     */
+    fingerprint: nonEmptyStringSchema.nullish().transform((value) => value ?? undefined),
     /**
      * Always-reachable alternates (a Tailscale 100.x address, a MagicDNS name or
      * an explicit base URL) tried after `ip` fails. Kept optional so pairing

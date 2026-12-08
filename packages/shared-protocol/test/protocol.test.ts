@@ -255,6 +255,20 @@ describe('bridge protocol', () => {
     ]);
   });
 
+  it('reads QRs from desktops that serialize an empty fingerprint', () => {
+    const payload = pairingPayloadSchema.parse({
+      version: 1,
+      ip: '192.168.1.10',
+      port: 47921,
+      sessionToken: 'token',
+      workspaceName: 'vektoris',
+      expiresAt: now,
+      fingerprint: null,
+    });
+    expect(payload.fingerprint).toBeUndefined();
+    expect(bridgeWebSocketUrls(payload)).toEqual(['ws://192.168.1.10:47921/ws?sessionToken=token']);
+  });
+
   it('keeps payloads without alternate hosts backward compatible', () => {
     const payload = pairingPayloadSchema.parse({
       version: 1,

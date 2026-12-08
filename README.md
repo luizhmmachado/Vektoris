@@ -408,10 +408,10 @@ Twelve curated cloud free-tier routes are shipped:
 | 1    | GitHub Models           | `gpt-4o-mini`                         | `GITHUB_MODELS_TOKEN` / `GITHUB_TOKEN`           |
 | 1    | Hugging Face Serverless | `Qwen/Qwen2.5-Coder-32B-Instruct`     | `HF_TOKEN`                                       |
 | 2    | DeepAI Code             | `glm-5.3-flash`                       | `DEEPAI_API_KEY`                                 |
-| 2    | Google AI Studio        | `gemini-2.5-flash`                    | `GEMINI_API_KEY`                                 |
+| 2    | Google AI Studio        | `gemini-3.5-flash`                    | `GEMINI_API_KEY`                                 |
 | 2    | Cerebras                | `gpt-oss-120b`                        | `CEREBRAS_API_KEY`                               |
 | 2    | Groq                    | `llama-3.3-70b-versatile`             | `GROQ_API_KEY`                                   |
-| 2    | NVIDIA NIM              | `meta/llama-3.3-70b-instruct`         | `NVIDIA_API_KEY`                                 |
+| 2    | NVIDIA NIM              | `qwen/qwen2.5-coder-32b-instruct`     | `NVIDIA_API_KEY`                                 |
 | 2    | Mistral Experiment      | `codestral-latest`                    | `MISTRAL_API_KEY`                                |
 | 2    | Cloudflare Workers AI   | `@cf/qwen/qwen2.5-coder-32b-instruct` | `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` |
 | 2    | Cohere Trial            | `command-a-03-2025`                   | `COHERE_API_KEY`                                 |

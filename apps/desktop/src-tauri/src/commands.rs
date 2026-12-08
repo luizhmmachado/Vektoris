@@ -527,7 +527,10 @@ fn collect_workspace_files(
             .file_type()
             .map_err(|error| error.to_string())?
             .is_dir()
-            && matches!(name.as_str(), ".git" | "node_modules" | "target" | ".turbo")
+            && matches!(
+                name.as_str(),
+                ".git" | "node_modules" | "target" | ".turbo" | "dist" | "build" | ".gradle"
+            )
         {
             continue;
         }

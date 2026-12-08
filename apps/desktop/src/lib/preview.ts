@@ -173,7 +173,7 @@ export const PREVIEW_PAYLOAD: BootstrapPayload = {
       kind: 'cloud',
       tier: 1,
       transport: 'openai-compatible',
-      defaultModel: 'gemini-2.5-flash',
+      defaultModel: 'gemini-3.5-flash',
       envVars: [],
       requiresApiKey: true,
       capabilities: { streaming: true, tools: true, structuredOutputs: true, jsonMode: true },
@@ -224,7 +224,7 @@ export const PREVIEW_PAYLOAD: BootstrapPayload = {
   freeCloudIds: ['gemini', 'openrouter', 'groq'],
   chain: {
     entries: [
-      { providerId: 'gemini', enabled: true, model: 'gemini-2.5-flash' },
+      { providerId: 'gemini', enabled: true, model: 'gemini-3.5-flash' },
       { providerId: 'openrouter', enabled: true, model: 'qwen/qwen3-coder' },
       { providerId: 'groq', enabled: true, model: 'llama-3.3-70b-versatile' },
       { providerId: 'ollama', enabled: true },

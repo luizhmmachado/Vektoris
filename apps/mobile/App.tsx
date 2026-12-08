@@ -325,11 +325,18 @@ export default function App() {
       setSelectedPatch((current) => {
         if (!current) return current;
         const fresh = event.patches.find((patch) => patch.id === current.id);
-        return fresh ? { ...current, status: fresh.status } : current;
+        // A decision taken elsewhere removes the change from the review queue, so
+        // close the detail instead of leaving a resolved patch on screen.
+        return fresh && fresh.status === 'pending' ? { ...current, status: fresh.status } : null;
       });
     }
     if (event.type === 'patch_updated') {
-      setSelectedPatch(event.patch);
+      setSelectedPatch((current) => {
+        if (event.patch.status !== 'pending') {
+          return current?.id === event.patch.id ? null : current;
+        }
+        return event.patch;
+      });
       setPatches((current) =>
         current.some((patch) => patch.id === event.patch.id)
           ? current.map((patch) =>
@@ -475,8 +482,47 @@ export default function App() {
     () => patches.filter((patch) => patch.status === 'pending'),
     [patches],
   );
-  const awaitingReply = chat?.messages[chat.messages.length - 1]?.role === 'user';
-  const canSend = connected && !sending && !awaitingReply;
+
+  const nextPending = (list: PatchSummary[], currentId: string): PatchSummary | undefined => {
+    const index = list.findIndex((item) => item.id === currentId);
+    const start = index === -1 ? 0 : index + 1;
+    const ordered = [...list.slice(start), ...list.slice(0, start)];
+    return ordered.find((item) => item.id !== currentId && item.status === 'pending');
+  };
+
+  const decidePatch = (item: PatchSummary, decision: 'approve' | 'deny') => {
+    const active = transport.current;
+    if (!active || !connected) return;
+    // Only follow the queue when the decided patch was open; otherwise the tap
+    // came from the list and there is nothing to advance in the detail card.
+    const wasOpen = selectedPatch?.id === item.id;
+    const next = wasOpen ? nextPending(currentPatches, item.id) : undefined;
+    const command =
+      decision === 'approve'
+        ? { type: 'approve_patch' as const, patchId: item.id }
+        : { type: 'deny_patch' as const, patchId: item.id, reason: 'Denied from companion' };
+    void active
+      .sendCommand(command)
+      .then(() => {
+        if (!wasOpen) return undefined;
+        if (next) return active.sendCommand({ type: 'request_patch', patchId: next.id });
+        setSelectedPatch(null);
+        return undefined;
+      })
+      .catch(() => undefined);
+  };
+  // Tool rows and empty assistant tool-call rows are not conversational turns:
+  // skipping them keeps the typing bubble up while the agent is still working.
+  const lastConversationalMessage = [...(chat?.messages ?? [])]
+    .reverse()
+    .find(
+      (message) =>
+        message.role === 'user' ||
+        (message.role === 'assistant' && Boolean(message.content?.trim())),
+    );
+  const awaitingReply = lastConversationalMessage?.role === 'user';
+  const showTypingBubble = sending || awaitingReply;
+  const canSend = connected && !showTypingBubble;
 
   const sendPrompt = () => {
     const text = prompt.trim();
@@ -882,28 +928,10 @@ export default function App() {
                   </Text>
                 </View>
                 <View style={styles.patchActions}>
-                  <Pressable
-                    disabled={!connected}
-                    onPress={() =>
-                      void transport.current
-                        ?.sendCommand({
-                          type: 'deny_patch',
-                          patchId: item.id,
-                          reason: 'Denied from companion',
-                        })
-                        .catch(() => undefined)
-                    }
-                  >
+                  <Pressable disabled={!connected} onPress={() => decidePatch(item, 'deny')}>
                     <Text style={styles.deny}>Recusar</Text>
                   </Pressable>
-                  <Pressable
-                    disabled={!connected}
-                    onPress={() =>
-                      void transport.current
-                        ?.sendCommand({ type: 'approve_patch', patchId: item.id })
-                        .catch(() => undefined)
-                    }
-                  >
+                  <Pressable disabled={!connected} onPress={() => decidePatch(item, 'approve')}>
                     <Text style={styles.approve}>Aprovar</Text>
                   </Pressable>
                 </View>

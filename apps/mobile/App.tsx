@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Animated,
   AppState,
   ActivityIndicator,
   FlatList,
+  Keyboard,
+  KeyboardAvoidingView,
   PermissionsAndroid,
   Platform,
   Pressable,
@@ -159,6 +162,30 @@ function ChatBubble({ message }: { message: SessionChatMessage }) {
   );
 }
 
+/** Shown while a prompt sent from anywhere is still waiting for the assistant's text. */
+function TypingBubble({ providerId }: { providerId?: string | null }) {
+  const opacity = useRef(new Animated.Value(0.3)).current;
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(opacity, { toValue: 1, duration: 350, useNativeDriver: true }),
+        Animated.timing(opacity, { toValue: 0.3, duration: 350, useNativeDriver: true }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [opacity]);
+  return (
+    <View
+      accessibilityLabel="IA formulando a resposta"
+      style={[chatStyles.bubble, chatStyles.assistantBubble, chatStyles.typingBubble]}
+    >
+      <Text style={chatStyles.bubbleMeta}>{providerId ?? 'IA'}</Text>
+      <Animated.Text style={[chatStyles.typingDots, { opacity }]}>...</Animated.Text>
+    </View>
+  );
+}
+
 export default function App() {
   const [scanning, setScanning] = useState(false);
   const [pairingText, setPairingText] = useState('');
@@ -172,6 +199,7 @@ export default function App() {
   const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
   const [chat, setChat] = useState<ChatSessionDetail | null>(null);
   const [sending, setSending] = useState(false);
+  const [keyboardVisible, setKeyboardVisible] = useState(false);
   const [restoring, setRestoring] = useState(true);
   const [connecting, setConnecting] = useState(false);
   const [webNoticeDismissed, setWebNoticeDismissed] = useState(false);
@@ -297,9 +325,24 @@ export default function App() {
     if (event.type === 'chat_history') {
       setSessions(event.sessions);
       setChat(event.session);
+      // Reconcile the typing bubble with the loaded history: a session whose last
+      // conversational message is the user's is still waiting for the assistant,
+      // even if this phone did not send that prompt.
+      const lastConversational = [...(event.session?.messages ?? [])]
+        .reverse()
+        .find(
+          (message) =>
+            message.role === 'user' ||
+            (message.role === 'assistant' && Boolean(message.content?.trim())),
+        );
+      setSending(lastConversational?.role === 'user');
     }
     if (event.type === 'chat_message') {
-      setSending(false);
+      // The desktop echoes the user's own message (and any tool-call rows) before
+      // the answer exists, so only a finished assistant text ends the wait.
+      if (event.message.role === 'assistant' && event.message.content?.trim()) {
+        setSending(false);
+      }
       setChat((current) => {
         if (!current || current.id !== event.sessionId) return current;
         if (current.messages.some((message) => message.id === event.message.id)) return current;
@@ -538,6 +581,15 @@ export default function App() {
       .then(() => {
         setPrompt('');
         addFeed(`Você: ${text}`);
+        // If the desktop was busy it drops the prompt without answering, so ask
+        // for the history once: the reply reconciles `sending` (see chat_history)
+        // instead of leaving the typing bubble up forever.
+        void active
+          .sendCommand({
+            type: 'request_chat',
+            ...(chat ? { sessionId: chat.id } : {}),
+          })
+          .catch(() => undefined);
       })
       .catch((error: unknown) => {
         setSending(false);
@@ -591,6 +643,20 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (isWeb) return;
+    const showSubscription = Keyboard.addListener('keyboardDidShow', () =>
+      setKeyboardVisible(true),
+    );
+    const hideSubscription = Keyboard.addListener('keyboardDidHide', () =>
+      setKeyboardVisible(false),
+    );
+    return () => {
+      showSubscription.remove();
+      hideSubscription.remove();
+    };
+  }, []);
+
+  useEffect(() => {
     // Safari on iOS cannot run the native scanner, so when the desktop serves
     // this page its own payload is offered as a one-tap pairing.
     if (!isWeb) return;
@@ -621,7 +687,7 @@ export default function App() {
   useEffect(() => {
     const timer = setTimeout(() => messagesRef.current?.scrollToEnd({ animated: false }), 80);
     return () => clearTimeout(timer);
-  }, [chat?.messages.length]);
+  }, [chat?.messages.length, showTypingBubble, keyboardVisible]);
 
   useEffect(
     () => () => {
@@ -678,7 +744,10 @@ export default function App() {
   }
 
   return (
-    <View style={styles.screen}>
+    <KeyboardAvoidingView
+      style={styles.screen}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
       <StatusBar style="light" />
       {showWebNotice ? (
         <View style={styles.webNotice}>
@@ -866,7 +935,7 @@ export default function App() {
             ) : null}
             <ScrollView
               ref={messagesRef}
-              style={chatStyles.transcript}
+              style={[chatStyles.transcript, keyboardVisible && chatStyles.transcriptKeyboardOpen]}
               contentContainerStyle={chatStyles.transcriptContent}
               onContentSizeChange={() => messagesRef.current?.scrollToEnd({ animated: false })}
             >
@@ -878,6 +947,7 @@ export default function App() {
                   outra IA assumir.
                 </Text>
               )}
+              {showTypingBubble ? <TypingBubble providerId={chat?.providerId} /> : null}
             </ScrollView>
             {chat?.providerId ? (
               <Text style={chatStyles.providerLine}>último provedor: {chat.providerId}</Text>
@@ -910,6 +980,7 @@ export default function App() {
           <FlatList
             data={currentPatches}
             keyExtractor={(item) => item.id}
+            style={styles.shrinkableList}
             ListEmptyComponent={<Text style={styles.muted}>Nenhuma alteração pendente.</Text>}
             renderItem={({ item }) => (
               <Pressable
@@ -979,16 +1050,20 @@ export default function App() {
           <FlatList
             data={feed}
             keyExtractor={(_, index) => `${index}`}
+            style={styles.shrinkableList}
             renderItem={({ item }) => <Text style={styles.feed}>{item}</Text>}
           />
         </>
       ) : null}
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg, padding: 20, paddingTop: 54 },
+  // Lists below the chat must give up height when the keyboard shrinks the
+  // window (Android adjustResize), instead of pushing the prompt row off-screen.
+  shrinkableList: { flexShrink: 1 },
   brandRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   brandMark: {
     width: 38,

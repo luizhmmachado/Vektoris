@@ -52,7 +52,13 @@ export const chatStyles = StyleSheet.create({
   },
   transcript: {
     maxHeight: 340,
+    // Shrink with the window when the keyboard opens (Android adjustResize)
+    // instead of pushing the prompt row below the fold.
+    flexShrink: 1,
     marginBottom: 8,
+  },
+  transcriptKeyboardOpen: {
+    maxHeight: 110,
   },
   transcriptContent: {
     gap: 8,
@@ -85,6 +91,15 @@ export const chatStyles = StyleSheet.create({
     color: colors.text,
     fontSize: 13,
     lineHeight: 19,
+  },
+  typingBubble: {
+    flexShrink: 0,
+  },
+  typingDots: {
+    color: colors.text,
+    fontSize: 18,
+    lineHeight: 20,
+    letterSpacing: 2,
   },
   toolBubble: {
     alignSelf: 'stretch',

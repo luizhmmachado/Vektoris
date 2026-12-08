@@ -845,6 +845,7 @@ export function App() {
         workspace={payload.workspace}
         bridgeStatus={bridgeStatus}
         onOpenWorkspace={() => void handleOpenWorkspace()}
+        onOpenChat={() => setCenterView('chat')}
         onOpenSettings={() => {
           setSettingsTab(credentials.some((item) => item.configured) ? 'providers' : 'guide');
           setSettingsOpen(true);

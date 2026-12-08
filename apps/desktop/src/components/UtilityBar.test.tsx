@@ -39,7 +39,7 @@ afterEach(() => {
   container = null;
 });
 
-function render(bridgeStatus: BridgeStatus): string {
+function render(bridgeStatus: BridgeStatus, onOpenChat = vi.fn()): string {
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
@@ -49,6 +49,7 @@ function render(bridgeStatus: BridgeStatus): string {
         workspace={workspace}
         bridgeStatus={bridgeStatus}
         onOpenWorkspace={vi.fn()}
+        onOpenChat={onOpenChat}
         onOpenSettings={vi.fn()}
         onOpenRuntime={vi.fn()}
       />,
@@ -76,5 +77,18 @@ describe('UtilityBar', () => {
     const text = render(bridge({ connectedClients: 0 }));
     expect(text).not.toContain('ROUTE');
     expect(text).toContain('~/Vektoris');
+  });
+
+  // Closing the conversation must not strand it: a visible header button
+  // reopens it without sending another prompt.
+  it('reopens the conversation from the header', () => {
+    const onOpenChat = vi.fn();
+    render(bridge({ connectedClients: 0 }), onOpenChat);
+    const button = Array.from(container?.querySelectorAll('button') ?? []).find(
+      (item) => item.textContent === 'Conversa',
+    );
+    expect(button).toBeTruthy();
+    act(() => button?.click());
+    expect(onOpenChat).toHaveBeenCalledTimes(1);
   });
 });

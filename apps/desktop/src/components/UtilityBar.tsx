@@ -7,6 +7,7 @@ interface UtilityBarProps {
   workspace: WorkspaceView;
   bridgeStatus?: BridgeStatus;
   onOpenWorkspace: () => void;
+  onOpenChat: () => void;
   onOpenSettings: () => void;
   onOpenRuntime: () => void;
 }
@@ -20,6 +21,7 @@ export function UtilityBar({
   workspace,
   bridgeStatus,
   onOpenWorkspace,
+  onOpenChat,
   onOpenSettings,
   onOpenRuntime,
 }: UtilityBarProps) {
@@ -69,6 +71,16 @@ export function UtilityBar({
       </div>
 
       <div className="utility-actions">
+        <button
+          type="button"
+          className="bar-button"
+          onClick={onOpenChat}
+          disabled={!workspace.root}
+          aria-label="Abrir conversa com a IA"
+          title="Abrir conversa com a IA"
+        >
+          Conversa
+        </button>
         <button type="button" className="bar-button" onClick={onOpenWorkspace}>
           Abrir projeto
         </button>

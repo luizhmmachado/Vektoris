@@ -32,6 +32,8 @@ export const diffHunkSchema = z
     newStart: nonNegativeIntegerSchema,
     newLines: nonNegativeIntegerSchema,
     lines: z.array(diffLineSchema),
+    oldNoNewline: z.boolean().optional(),
+    newNoNewline: z.boolean().optional(),
   })
   .strict();
 
@@ -39,6 +41,18 @@ export type DiffHunk = z.infer<typeof diffHunkSchema>;
 
 export const changeTypeSchema = z.enum(['added', 'modified', 'deleted', 'renamed']);
 export type ChangeType = z.infer<typeof changeTypeSchema>;
+
+export const hunkDecisionSchema = z.enum(['pending', 'approved', 'denied']);
+export type HunkDecision = z.infer<typeof hunkDecisionSchema>;
+
+export const hunkDecisionEntrySchema = z
+  .object({
+    hunkId: nonEmptyStringSchema,
+    decision: hunkDecisionSchema,
+  })
+  .strict();
+
+export type HunkDecisionEntry = z.infer<typeof hunkDecisionEntrySchema>;
 
 /**
  * A file mutation proposed by an agent. It is never applied to the real workspace
@@ -61,6 +75,7 @@ export const pendingPatchSchema = z
     timestamp: isoDateTimeSchema,
     rejectionReason: nonEmptyStringSchema.optional(),
     appliedAt: isoDateTimeSchema.optional(),
+    hunkDecisions: z.array(hunkDecisionEntrySchema).default([]),
   })
   .strict();
 

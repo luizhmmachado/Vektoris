@@ -62,6 +62,34 @@ describe('pending patch protocol', () => {
     expect(() => pendingPatchSchema.parse(makePatch({ additions: -1 }))).toThrow();
   });
 
+  it('accepts the hunk decisions and no-newline markers emitted by the patch store', () => {
+    const patch = pendingPatchSchema.parse(
+      makePatch({
+        hunks: [
+          {
+            id: 'hunk_1',
+            header: '@@ -1 +1 @@',
+            oldStart: 1,
+            oldLines: 1,
+            newStart: 1,
+            newLines: 1,
+            lines: [],
+            oldNoNewline: true,
+            newNoNewline: true,
+          },
+        ],
+        hunkDecisions: [{ hunkId: 'hunk_1', decision: 'approved' }],
+      }),
+    );
+
+    expect(patch.hunkDecisions).toEqual([{ hunkId: 'hunk_1', decision: 'approved' }]);
+    expect(patch.hunks[0]?.oldNoNewline).toBe(true);
+  });
+
+  it('defaults hunk decisions when the payload predates them', () => {
+    expect(pendingPatchSchema.parse(makePatch()).hunkDecisions).toEqual([]);
+  });
+
   it('parses approve/deny decisions with optional reason', () => {
     expect(
       patchDecisionSchema.parse({ patchId: 'patch_1', decision: 'denied', reason: 'unsafe' }),
@@ -91,7 +119,14 @@ describe('handoff protocol', () => {
       modifiedFiles: [
         { filePath: 'src/auth.ts', changeType: 'modified', additions: 4, deletions: 1 },
       ],
-      stagedPatches: [makePatch()],
+      stagedPatches: [
+        makePatch({
+          hunkDecisions: [
+            { hunkId: 'hunk_1', decision: 'approved' },
+            { hunkId: 'hunk_2', decision: 'pending' },
+          ],
+        }),
+      ],
       history: [{ role: 'user', content: 'Please fix the redirect' }],
       pendingInstructions: ['Run the auth tests'],
       lastProviderId: 'openrouter',
@@ -102,6 +137,10 @@ describe('handoff protocol', () => {
     });
 
     expect(snapshot.stagedPatches).toHaveLength(1);
+    expect(snapshot.stagedPatches[0]?.hunkDecisions).toEqual([
+      { hunkId: 'hunk_1', decision: 'approved' },
+      { hunkId: 'hunk_2', decision: 'pending' },
+    ]);
     expect(snapshot.reason).toBe('rate_limited');
   });
 

@@ -277,7 +277,9 @@ The screen follows the Figma desktop frame:
   (and reported in the timeline) instead of being silently reset.
 - Headless or containerized sessions no longer lose credentials: the vault is a plain file,
   and the OS keyring is only read once to adopt secrets saved by older builds.
-- The phone companion is validated on Android; an iOS build still needs a signing setup.
+- The phone companion is validated on Android; iOS goes through the browser build of the
+  same app, which needs no install but also no background notifications (iOS cannot run the
+  Android foreground service).
 - The Tauri CSP is still permissive. The app loads only local assets, but the policy should
   be tightened before any remote web content is embedded.
 - The LAN pairing token is persisted in `bridge-token` (mode `0600`) so a phone can
@@ -290,6 +292,8 @@ The screen follows the Figma desktop frame:
 
 The desktop starts an Axum bridge on `0.0.0.0:47921` (or `VEKTORIS_BRIDGE_PORT`) with:
 
+- `GET /` — the companion web build, so an iPhone or iPad opens `http://<desktop>:47921`
+  and pairs with one tap, over the same LAN or tailnet route as the APK;
 - `GET /api/pair` — returns the persisted session token, workspace metadata, WebSocket URL
   and an SVG QR code payload;
 - `GET /ws?sessionToken=…` — authenticated WebSocket carrying `server_hello`, timeline,
@@ -309,6 +313,19 @@ does not expose credentials; pairing uses a persistent session token whose paylo
 advertises a 30-day expiry. The phone stores the pairing payload plus chat/session/patch
 snapshots in AsyncStorage, reconnects automatically on launch, and keeps the conversation
 visible read-only while offline.
+
+### The same companion in a browser
+
+`apps/mobile` also exports to the web (`pnpm --filter @vektoris/mobile web:build`, output in
+`dist-web`). The release bundles that folder as `web/` and the bridge serves it, so on an
+iPhone or iPad the companion is a URL instead of an install: no App Store, no signing, no
+second server, and no mixed-content problem — the page and the WebSocket share the
+`http://<desktop>:47921` origin. Storage falls back to `localStorage`, and the pairing QR is
+read from a photo with a bundled decoder because Safari has no Barcode Detection API.
+
+Where the browser cannot match the APK, both sides say so instead of failing silently: the
+site shows a banner pointing at the Android release, and the runtime tab states that
+background notifications need the APK and that the site is the iPhone/iPad option.
 
 ## Conclusão da IA e notificações
 
@@ -528,9 +545,11 @@ The suite validates the required failure cascade:
 - ~~**Phase 2:** Tauri v2 shell, Rust patch staging, git-worktree shadow sandbox,
   PTY/OAuth runner, keyring + chain configurator UI, diff review screen.~~ Done.
 - ~~**Phase 3:** Axum LAN WebSocket server, QR pairing, Expo Android companion with live
-  feed and mobile Approve/Deny.~~ Done.
+  feed and mobile Approve/Deny.~~ Done — the same app also ships as a browser build served by
+  the bridge, which is the iOS path.
 - ~~**Phase 4:** persistent SQLite conversations/health, unified cloud+CLI routing and chat
   UIs on desktop and phone.~~ Done.
 - ~~**Phase 5:** Rust cloud HTTP proxy with keyring-injected secrets, cancellation of
   in-flight cloud/CLI runs, persistent mobile pairing and offline cache.~~ Done.
-- **Phase 6 (next):** iOS build/signing, CSP hardening and a pairing-token rotation UI.
+- **Phase 6 (next):** CSP hardening, a pairing-token rotation UI, and background delivery
+  for the iPhone site (iOS needs a native build or Web Push, which requires a server).

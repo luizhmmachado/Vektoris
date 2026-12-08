@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../lib/api';
 import {
   CUSTOM_PROVIDER_EXAMPLES,
@@ -169,29 +169,47 @@ export function SettingsDrawer({
     return null;
   }
 
+  // Edits are persisted as they happen: the order is what decides which provider
+  // answers, and a reorder lost by closing the drawer used to look like the chain
+  // ignoring the choice. Typing a model name coalesces into one write.
+  const saveTimer = useRef<number | null>(null);
+  const commit = (next: ChainConfig) => {
+    setDraft(next);
+    if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
+    saveTimer.current = window.setTimeout(() => {
+      saveTimer.current = null;
+      onSaveChain(next);
+    }, 350);
+  };
+
+  useEffect(
+    () => () => {
+      if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
+    },
+    [],
+  );
+
   const move = (providerId: string, direction: -1 | 1) => {
-    setDraft((current) => {
-      const entries = [...current.entries];
-      const index = entries.findIndex((entry) => entry.providerId === providerId);
-      const target = index + direction;
-      if (index === -1 || target < 0 || target >= entries.length) {
-        return current;
-      }
-      const [entry] = entries.splice(index, 1);
-      if (!entry) {
-        return current;
-      }
-      entries.splice(target, 0, entry);
-      return { entries };
-    });
+    const entries = [...draft.entries];
+    const index = entries.findIndex((entry) => entry.providerId === providerId);
+    const target = index + direction;
+    if (index === -1 || target < 0 || target >= entries.length) {
+      return;
+    }
+    const [entry] = entries.splice(index, 1);
+    if (!entry) {
+      return;
+    }
+    entries.splice(target, 0, entry);
+    commit({ entries });
   };
 
   const toggle = (providerId: string) => {
-    setDraft((current) => ({
-      entries: current.entries.map((entry) =>
+    commit({
+      entries: draft.entries.map((entry) =>
         entry.providerId === providerId ? { ...entry, enabled: !entry.enabled } : entry,
       ),
-    }));
+    });
   };
 
   const savedModel = (providerId: string) =>
@@ -205,13 +223,13 @@ export function SettingsDrawer({
   };
 
   const setModel = (providerId: string, model: string) => {
-    setDraft((current) => ({
-      entries: current.entries.map((entry) =>
+    commit({
+      entries: draft.entries.map((entry) =>
         entry.providerId === providerId
           ? { ...entry, model: model.trim() === '' ? undefined : model }
           : entry,
       ),
-    }));
+    });
   };
 
   const saveSecret = (providerId: string) => {
@@ -596,6 +614,13 @@ export function SettingsDrawer({
                           {provider?.requiresApiKey ? (
                             <span className="badge mono">KEY</span>
                           ) : null}
+                          {provider?.transport === 'cli' &&
+                          cliConnections.find((item) => item.providerId === entry.providerId)
+                            ?.connected === false ? (
+                            <span className="badge mono" title="Execute o login deste CLI">
+                              SEM LOGIN
+                            </span>
+                          ) : null}
                         </div>
                         <span className="mono chain-meta">
                           {provider ? TIER_LABEL[provider.tier] : 'Provedor customizado'} · padrão{' '}
@@ -707,15 +732,9 @@ export function SettingsDrawer({
                 })}
               </div>
               <div className="drawer-footer">
-                <span className="mono muted">{enabledCount} ativos</span>
-                <button
-                  type="button"
-                  className="action-button action-approve"
-                  disabled={busy || enabledCount === 0}
-                  onClick={() => onSaveChain(draft)}
-                >
-                  Salvar cadeia
-                </button>
+                <span className="mono muted">
+                  {enabledCount} ativos · as mudanças são salvas automaticamente
+                </span>
               </div>
               <div className="runtime-card custom-provider-card" id="custom-provider-form">
                 <div className="custom-provider-head">

@@ -133,6 +133,14 @@ describe('SettingsDrawer guide', () => {
     expect(markup).toContain('Sem catálogo para este provedor');
   });
 
+  it('persists chain edits without a separate save button', () => {
+    // A reorder used to live in the draft until "Salvar cadeia" was pressed, so
+    // closing the drawer silently discarded the new priority order.
+    const markup = render('providers');
+    expect(markup).toContain('as mudanças são salvas automaticamente');
+    expect(markup).not.toContain('Salvar cadeia');
+  });
+
   it('shows per-provider key help and a Cloudflare Account ID field', () => {
     const markup = render('credentials');
     expect(markup).toContain('Como obter a chave');

@@ -490,12 +490,20 @@ export function App() {
     });
   };
 
-  const handleSaveChain = (next: Parameters<typeof api.saveChain>[0]) => {
-    void runAction(async () => {
-      await api.saveChain(next);
-      setToast({ kind: 'success', message: 'Cadeia de failover salva' });
-    });
-  };
+  // The chain is saved on every edit, so the new order applies to the very next prompt.
+  const handleSaveChain = useCallback((next: Parameters<typeof api.saveChain>[0]) => {
+    setPayload((current) => (current ? { ...current, chain: next } : current));
+    void api.saveChain(next).then(
+      (persisted) =>
+        setPayload((current) => (current ? { ...current, chain: persisted } : current)),
+      (cause: unknown) => {
+        setToast({
+          kind: 'error',
+          message: cause instanceof Error ? cause.message : String(cause),
+        });
+      },
+    );
+  }, []);
 
   const handleSaveCredential = (providerId: string, secret: string) => {
     void runAction(async () => {

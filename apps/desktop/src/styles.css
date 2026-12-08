@@ -2001,7 +2001,8 @@ kbd {
 .chat-jump {
   position: absolute;
   right: 18px;
-  bottom: 14px;
+  /* clears the composer pinned at the foot of the panel */
+  bottom: 96px;
   padding: 6px 11px;
   border: 1px solid var(--border-strong);
   border-radius: 999px;
@@ -2209,6 +2210,45 @@ kbd {
   padding: 4px 2px;
   font-size: 10px;
   color: var(--dim);
+}
+
+.chat-composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex: 0 0 auto;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.chat-composer textarea {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-height: 120px;
+  padding: 9px 11px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 12.5px;
+  line-height: 18px;
+  resize: vertical;
+}
+
+.chat-composer textarea::placeholder {
+  color: var(--dim);
+}
+
+.chat-composer textarea:focus {
+  outline: none;
+  border-color: rgba(129, 212, 150, 0.45);
+}
+
+.chat-composer .send-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .chat-caret {

@@ -59,6 +59,7 @@ describe('ChatPanel', () => {
         onDeleteSession={vi.fn()}
         onOpenSettings={vi.fn()}
         onSuggestion={vi.fn()}
+        onSendMessage={vi.fn()}
         onAbort={vi.fn()}
       />,
     );
@@ -84,6 +85,7 @@ describe('ChatPanel', () => {
         onDeleteSession={vi.fn()}
         onOpenSettings={vi.fn()}
         onSuggestion={vi.fn()}
+        onSendMessage={vi.fn()}
         onAbort={vi.fn()}
       />,
     );
@@ -105,10 +107,37 @@ describe('ChatPanel', () => {
         onDeleteSession={vi.fn()}
         onOpenSettings={vi.fn()}
         onSuggestion={vi.fn()}
+        onSendMessage={vi.fn()}
         onAbort={vi.fn()}
       />,
     );
     expect(markup).toContain('Cancelar');
     expect(markup).toContain('parcial');
+  });
+
+  // The conversation window must be sendable from inside: without a composer
+  // the only way to reply was to close it and resend from the review screen.
+  it('renders a composer for the next message', () => {
+    const markup = renderToStaticMarkup(
+      <ChatPanel
+        sessions={[session]}
+        activeSessionId="s1"
+        session={session}
+        providers={[]}
+        streaming={null}
+        busy={false}
+        hasWorkspace
+        onSelectSession={vi.fn()}
+        onNewSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onOpenSettings={vi.fn()}
+        onSuggestion={vi.fn()}
+        onSendMessage={vi.fn()}
+        onAbort={vi.fn()}
+      />,
+    );
+    expect(markup).toContain('Mensagem para a IA');
+    expect(markup).toContain('Escreva a próxima mensagem');
+    expect(markup).toContain('Enviar');
   });
 });

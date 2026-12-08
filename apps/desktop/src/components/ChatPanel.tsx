@@ -19,6 +19,7 @@ interface ChatPanelProps {
   onDeleteSession: (sessionId: string) => void;
   onOpenSettings: () => void;
   onSuggestion: (prompt: string) => void;
+  onSendMessage: (prompt: string) => void;
   onAbort: () => void;
 }
 
@@ -85,10 +86,13 @@ export function ChatPanel({
   onDeleteSession,
   onOpenSettings,
   onSuggestion,
+  onSendMessage,
   onAbort,
 }: ChatPanelProps) {
   const endRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const [draft, setDraft] = useState('');
   // New output only follows the end while the reader is already there; otherwise
   // scrolling up to reread an earlier answer would be yanked back on every token.
   const stuckRef = useRef(true);
@@ -124,6 +128,23 @@ export function ChatPanel({
     setStuck(true);
     endRef.current?.scrollIntoView?.({ block: 'end' });
   }, []);
+
+  const submitDraft = useCallback(() => {
+    const prompt = draft.trim();
+    if (!prompt || busy || !hasWorkspace) {
+      return;
+    }
+    setDraft('');
+    onSendMessage(prompt);
+  }, [busy, draft, hasWorkspace, onSendMessage]);
+
+  // The panel is a conversation, not a transcript: the composer is ready to
+  // type into as soon as it opens and again as soon as a reply finishes.
+  useEffect(() => {
+    if (!busy) {
+      inputRef.current?.focus({ preventScroll: true });
+    }
+  }, [busy]);
 
   return (
     <section className="panel chat-panel">
@@ -227,6 +248,38 @@ export function ChatPanel({
           ↓ ir para o fim
         </button>
       ) : null}
+      <form
+        className="chat-composer"
+        onSubmit={(event) => {
+          event.preventDefault();
+          submitDraft();
+        }}
+      >
+        <textarea
+          ref={inputRef}
+          aria-label="Mensagem para a IA"
+          placeholder={
+            hasWorkspace ? 'Escreva a próxima mensagem…' : 'Abra um workspace para conversar'
+          }
+          value={draft}
+          rows={2}
+          disabled={!hasWorkspace}
+          onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && !event.shiftKey) {
+              event.preventDefault();
+              submitDraft();
+            }
+          }}
+        />
+        <button
+          type="submit"
+          className="send-button"
+          disabled={busy || !hasWorkspace || !draft.trim()}
+        >
+          {busy ? 'Aguardando…' : 'Enviar'}
+        </button>
+      </form>
     </section>
   );
 }

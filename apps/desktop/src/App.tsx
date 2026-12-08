@@ -1044,6 +1044,9 @@ export function App() {
               onSuggestion={(suggestion) => {
                 void sendPrompt(suggestion);
               }}
+              onSendMessage={(prompt) => {
+                void sendPrompt(prompt);
+              }}
               onAbort={handleCancel}
             />
           </div>

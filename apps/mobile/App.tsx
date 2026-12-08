@@ -85,6 +85,17 @@ async function fetchLocalPairing(): Promise<PairingPayload | null> {
 /** Public download used when the site points people at the Android app. */
 const APK_URL = 'https://github.com/luizhmmachado/Vektoris/releases/latest';
 
+/**
+ * On an iPhone or iPad the site *is* the app, so it must not send people to an
+ * APK they cannot install. The site says so while the desktop UI keeps the full
+ * explanation; both are the only place a first-time visitor can learn it.
+ */
+const isIosBrowser =
+  isWeb &&
+  /iPad|iPhone|iPod/.test(
+    (globalThis as { navigator?: { userAgent?: string } }).navigator?.userAgent ?? '',
+  );
+
 /** Opens a link outside the app: a new tab on the web, the system browser natively. */
 function openInBrowser(url: string) {
   if (isWeb) {
@@ -604,19 +615,22 @@ export default function App() {
       {showWebNotice ? (
         <View style={styles.webNotice}>
           <Text style={styles.webNoticeText}>
-            Você está no site. Para instalar como aplicativo (câmera nativa e avisos em segundo
-            plano), use o APK do Vektoris no Android.
+            {isIosBrowser
+              ? 'No iPhone ou iPad você não instala nada: este site é o app. Pareie com um toque; avisos em segundo plano pedem o APK no Android.'
+              : 'Você está no site. Para instalar como aplicativo (câmera nativa e avisos em segundo plano), use o APK do Vektoris no Android.'}
           </Text>
           <View style={styles.noticeActions}>
-            <Pressable
-              accessibilityRole="link"
-              onPress={() => void openInBrowser(APK_URL)}
-              style={styles.noticeLink}
-            >
-              <Text style={styles.noticeLinkText}>Baixar o APK</Text>
-            </Pressable>
+            {isIosBrowser ? null : (
+              <Pressable
+                accessibilityRole="link"
+                onPress={() => void openInBrowser(APK_URL)}
+                style={styles.noticeLink}
+              >
+                <Text style={styles.noticeLinkText}>Baixar o APK</Text>
+              </Pressable>
+            )}
             <Pressable onPress={dismissWebNotice} style={styles.noticeLink}>
-              <Text style={styles.muted}>Agora não</Text>
+              <Text style={styles.muted}>{isIosBrowser ? 'Entendi' : 'Agora não'}</Text>
             </Pressable>
           </View>
         </View>

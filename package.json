@@ -1,6 +1,6 @@
 {
   "name": "vektoris",
-  "version": "1.1.7",
+  "version": "1.1.8",
   "private": true,
   "description": "Vektoris — local-first AI agent orchestrator and diff review hub",
   "packageManager": "pnpm@12.26.0",

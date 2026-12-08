@@ -17,13 +17,28 @@ use crate::state::{AppState, EVENT_USAGE};
 const MANUAL_REFRESH_COOLDOWN: Duration = Duration::from_secs(5);
 
 /// Reports the CLI providers that hold a stored login right now.
-#[tauri::command]
-pub async fn cli_connections() -> Result<Vec<CliConnection>, String> {
+///
+/// `force` makes the check authoritative: the Copilot seat answer starts a full agent
+/// turn (seconds of CPU, one premium request), so it only runs when the drawer asks
+/// for it instead of on every bootstrap. Both paths run off the main thread.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn cli_connections(force: Option<bool>) -> Result<Vec<CliConnection>, String> {
     let ids: Vec<String> = vektoris_core::CLI_PROVIDER_IDS
         .iter()
         .map(|id| id.to_string())
         .collect();
-    Ok(inspect_cli_connections(&ids))
+    let force = force.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        if force {
+            ids.iter()
+                .map(|id| vektoris_core::probe_cli_connection(id))
+                .collect()
+        } else {
+            inspect_cli_connections(&ids)
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())
 }
 
 /// Builds a session for one provider, borrowing the stored token when it has one.

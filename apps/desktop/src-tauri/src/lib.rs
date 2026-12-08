@@ -8,8 +8,35 @@ mod state;
 
 use state::AppState;
 
+/// A panic on the main thread takes the window down with it, and the release build has
+/// no console attached. Keeping a small file makes the next crash explainable.
+fn install_crash_log() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(data_dir) = dirs::data_dir() {
+            let dir = data_dir.join("vektoris");
+            if std::fs::create_dir_all(&dir).is_ok() {
+                if let Ok(mut file) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(dir.join("crash.log"))
+                {
+                    use std::io::Write as _;
+                    let at = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|elapsed| elapsed.as_secs())
+                        .unwrap_or_default();
+                    let _ = writeln!(file, "[{at}] {info}");
+                }
+            }
+        }
+        previous(info);
+    }));
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    install_crash_log();
     let state = AppState::new();
     let bridge = state.inner.bridge.clone();
     let bridge_state = state.clone();

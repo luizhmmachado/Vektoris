@@ -125,18 +125,28 @@ fn push_timeline(state: &AppState, entry: TimelineEntry) {
     }
 }
 
+// Both commands below touch the disk and spawn git: they are async so Tauri runs them
+// off the main thread. As sync commands they froze the whole window (no repaint, no
+// input) for as long as the inspection took.
 #[tauri::command]
-pub fn bootstrap(state: State<'_, AppState>) -> Result<BootstrapPayload, String> {
-    state.bootstrap()
+pub async fn bootstrap(state: State<'_, AppState>) -> Result<BootstrapPayload, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.bootstrap())
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub fn open_workspace(
+pub async fn open_workspace(
     app: AppHandle,
     state: State<'_, AppState>,
     path: String,
 ) -> Result<BootstrapPayload, String> {
-    let payload = state.open_workspace(&path)?;
+    let state = state.inner().clone();
+    let opened = state.clone();
+    let payload = tauri::async_runtime::spawn_blocking(move || opened.open_workspace(&path))
+        .await
+        .map_err(|error| error.to_string())??;
     emit_patches(&app, &state);
     emit_status(&app, &state);
     let _ = app.emit(
@@ -958,6 +968,8 @@ pub fn start_auth_flow(
         if let Ok(mut processes) = inner.processes.lock() {
             processes.remove(&process_for_thread);
         }
+        // The login just rewrote the stored credentials, so any cached answer is stale.
+        vektoris_core::invalidate_cli_connection(&provider_for_thread);
         let exit_code = match &result {
             Ok(output) => output.exit_code,
             Err(_) => -1,

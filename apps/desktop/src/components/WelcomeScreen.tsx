@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 interface WelcomeScreenProps {
   recentWorkspaces: string[];
@@ -22,6 +22,11 @@ export function WelcomeScreen({
   onPickFolder,
 }: WelcomeScreenProps) {
   const recent = useMemo(() => [...new Set(recentWorkspaces)].slice(0, 4), [recentWorkspaces]);
+  const [opening, setOpening] = useState<string | null>(null);
+  // The button keeps saying which project is being opened until the app is idle again.
+  useEffect(() => {
+    if (!busy) setOpening(null);
+  }, [busy]);
 
   return (
     <main className="welcome-wrap">
@@ -57,9 +62,12 @@ export function WelcomeScreen({
                   type="button"
                   className="action-button action-approve recent-open"
                   disabled={busy}
-                  onClick={() => onOpenPath(path)}
+                  onClick={() => {
+                    setOpening(path);
+                    onOpenPath(path);
+                  }}
                 >
-                  Abrir
+                  {opening === path ? 'Abrindo…' : 'Abrir'}
                 </button>
               </div>
             ))}

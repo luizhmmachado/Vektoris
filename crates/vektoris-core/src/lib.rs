@@ -18,8 +18,9 @@ pub mod worktree;
 
 pub use chain::{ChainConfig, ChainEntry};
 pub use cli_status::{
-    cli_status_spec, inspect_cli_connection, inspect_cli_connections, parse_status_output,
-    CliConnection, CliConnectionSource, CLI_PROVIDER_IDS,
+    cli_status_spec, inspect_cli_connection, inspect_cli_connections, invalidate_cli_connection,
+    invalidate_cli_connections, parse_status_output, probe_cli_connection, CliConnection,
+    CliConnectionSource, CLI_PROVIDER_IDS,
 };
 pub use credentials::{
     CredentialStatus, CredentialStore, KeyringCredentialStore, MemoryCredentialStore,

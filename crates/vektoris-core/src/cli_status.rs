@@ -6,8 +6,10 @@
 //! returns "Not logged in" when the token was revoked) and the credential files
 //! the CLIs write (works even when the binary is not on the current PATH).
 
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +17,45 @@ use crate::cli::{login_spec, run_pty, CliSpec, PtyControl};
 
 /// Status commands are cheap but must never hang the drawer.
 const STATUS_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// A bootstrap runs on every UI interaction, and each inspection spawns a CLI, so the
+/// answers are reused for a while instead of being recomputed per click. Logging in
+/// invalidates the entry right away.
+const CONNECTION_TTL: Duration = Duration::from_secs(120);
+
+fn connection_cache() -> &'static Mutex<HashMap<String, (Instant, CliConnection)>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (Instant, CliConnection)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Drops every cached answer so the next inspection asks the CLIs again.
+pub fn invalidate_cli_connections() {
+    if let Ok(mut cache) = connection_cache().lock() {
+        cache.clear();
+    }
+}
+
+/// Drops one cached answer, e.g. right after that provider logged in.
+pub fn invalidate_cli_connection(provider_id: &str) {
+    if let Ok(mut cache) = connection_cache().lock() {
+        cache.remove(provider_id);
+    }
+}
+
+fn cached_connection(provider_id: &str) -> Option<CliConnection> {
+    let cache = connection_cache().lock().ok()?;
+    let (at, connection) = cache.get(provider_id)?;
+    (at.elapsed() < CONNECTION_TTL).then(|| connection.clone())
+}
+
+fn store_connection(connection: &CliConnection) {
+    if let Ok(mut cache) = connection_cache().lock() {
+        cache.insert(
+            connection.provider_id.clone(),
+            (Instant::now(), connection.clone()),
+        );
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -204,6 +245,14 @@ fn credential_hint(provider_id: &str) -> Option<String> {
                 .filter(|token| !token.is_empty())
                 .map(|_| "ChatGPT".to_string())
         }
+        "copilot-cli" => {
+            // The CLI reads these in order; any of them is the login it will use.
+            let token = ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"]
+                .iter()
+                .filter_map(|key| std::env::var_os(key))
+                .any(|value| !value.is_empty());
+            token.then(|| "Token do GitHub".to_string())
+        }
         "opencode-cli" => {
             let data = std::env::var_os("XDG_DATA_HOME")
                 .map(PathBuf::from)
@@ -237,10 +286,30 @@ fn capture_status(spec: &CliSpec) -> Result<String, String> {
     }
 }
 
-/// GitHub Copilot has no status command, so the login is learnt by asking the CLI
-/// itself: a one line prompt only succeeds when a Copilot seat is attached to the
-/// token the CLI stored. The account name is not printed by that run, so the label
-/// names what actually answered.
+/// Cheap answer for Copilot: without a token in the environment the CLI keeps its
+/// login in the system credential store, which has no portable read-only probe.
+fn copilot_from_credentials(provider_id: &str) -> CliConnection {
+    match credential_hint(provider_id) {
+        Some(account) => {
+            CliConnection::connected(provider_id, account, CliConnectionSource::Credentials)
+        }
+        None => CliConnection::disconnected(provider_id, None),
+    }
+}
+
+/// Slow, authoritative check: asks the CLI itself. A one line prompt only succeeds
+/// when a Copilot seat is attached to the token the CLI stored. The account name is
+/// not printed by that run, so the label names what actually answered.
+pub fn probe_cli_connection(provider_id: &str) -> CliConnection {
+    if provider_id != "copilot-cli" {
+        invalidate_cli_connection(provider_id);
+        return inspect_cli_connection(provider_id);
+    }
+    let connection = inspect_copilot(provider_id);
+    store_connection(&connection);
+    connection
+}
+
 fn inspect_copilot(provider_id: &str) -> CliConnection {
     let Some(probe) = copilot_probe_spec(provider_id) else {
         return CliConnection::disconnected(provider_id, None);
@@ -276,10 +345,43 @@ pub fn copilot_probe_spec(provider_id: &str) -> Option<CliSpec> {
 }
 
 /// Inspects one CLI provider. Never fails: a broken binary is reported as detached.
+///
+/// Cached for [`CONNECTION_TTL`]: the Copilot probe used to start a full agent run
+/// (seconds of CPU and one premium request) on every bootstrap.
 pub fn inspect_cli_connection(provider_id: &str) -> CliConnection {
-    if provider_id == "copilot-cli" {
-        return inspect_copilot(provider_id);
+    if let Some(cached) = cached_connection(provider_id) {
+        return cached;
     }
+    let connection = inspect_cli_connection_uncached(provider_id);
+    store_connection(&connection);
+    connection
+}
+
+fn inspect_cli_connection_uncached(provider_id: &str) -> CliConnection {
+    let installed = cli_is_installed(provider_id);
+    let mut connection = if provider_id == "copilot-cli" {
+        // The seat check starts a full agent run (seconds of CPU and one premium
+        // request), so the fast path only trusts an environment token. The
+        // background probe upgrades this answer once it lands.
+        copilot_from_credentials(provider_id)
+    } else {
+        inspect_from_status_command(provider_id)
+    };
+    connection.installed = installed;
+    connection
+}
+
+/// Looks for the binary on PATH without spawning it.
+fn cli_is_installed(provider_id: &str) -> bool {
+    login_spec(provider_id)
+        .map(|spec| {
+            let resolved = crate::cli::resolve_cli_command(&spec.command);
+            resolved.is_absolute() && resolved.exists()
+        })
+        .unwrap_or(false)
+}
+
+fn inspect_from_status_command(provider_id: &str) -> CliConnection {
     let mut detail: Option<String> = None;
     if let Some(spec) = cli_status_spec(provider_id) {
         match capture_status(&spec) {
@@ -337,6 +439,21 @@ mod tests {
             Some("1.0.122".to_string())
         );
         assert_eq!(parse_status_output("copilot-cli", "error: not found"), None);
+    }
+
+    #[test]
+    fn serves_the_cached_answer_without_asking_again() {
+        let probe = CliConnection::connected(
+            "copilot-cli",
+            "GitHub Copilot".to_string(),
+            CliConnectionSource::Cli,
+        );
+        store_connection(&probe);
+        // The fast path must return the stored answer: recomputing it would start a
+        // full agent run, which is exactly what froze the window.
+        assert_eq!(inspect_cli_connection("copilot-cli"), probe);
+        invalidate_cli_connection("copilot-cli");
+        assert!(cached_connection("copilot-cli").is_none());
     }
 
     #[test]

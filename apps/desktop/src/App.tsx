@@ -331,9 +331,9 @@ export function App() {
       .catch(() => undefined);
   }, [settingsOpen, settingsTab]);
 
-  const refreshConnections = useCallback(async () => {
+  const refreshConnections = useCallback(async (force?: boolean) => {
     try {
-      setCliConnections(await api.cliConnections());
+      setCliConnections(await api.cliConnections(force));
     } catch {
       // The status command can time out while a login is still running.
     }
@@ -356,8 +356,11 @@ export function App() {
     if (!settingsOpen) return;
     if (settingsTab !== 'credentials' && settingsTab !== 'runtime') return;
     let cancelled = false;
+    // The first visit asks the CLIs for a real answer; the poll then reuses it.
+    let first = true;
     const tick = async () => {
-      await refreshConnections();
+      await refreshConnections(first);
+      first = false;
       if (settingsTab === 'credentials') await refreshUsage();
       if (cancelled) return;
       window.setTimeout(tick, 60_000);
@@ -395,11 +398,12 @@ export function App() {
   const storage = credentials[0]?.storage ?? 'memory';
 
   const runAction = useCallback(
-    async (action: () => Promise<void>) => {
+    async (action: () => Promise<void>, options?: { refresh?: boolean }) => {
       setBusy(true);
       try {
         await action();
-        await refresh();
+        // Callers that already received a full bootstrap payload skip the extra round trip.
+        if (options?.refresh !== false) await refresh();
       } catch (cause) {
         setToast({
           kind: 'error',
@@ -414,16 +418,22 @@ export function App() {
 
   const openWorkspacePath = useCallback(
     async (path: string) => {
-      await runAction(async () => {
-        const next = await api.openWorkspace(path);
-        const created = await api.createChatSession(next.workspace.root);
-        setPayload(next);
-        setActiveSessionId(created.id);
-        setSession(created);
-        setSessions([toSummary(created)]);
-        setSelectedId(null);
-        setCenterView('chat');
-      });
+      await runAction(
+        async () => {
+          const next = await api.openWorkspace(path);
+          const created = await api.createChatSession(next.workspace.root);
+          setPayload(next);
+          setCliConnections(next.cliConnections ?? []);
+          setUsage(next.usage ?? []);
+          setActiveSessionId(created.id);
+          setSession(created);
+          setSessions([toSummary(created)]);
+          setSelectedId(null);
+          setCenterView('chat');
+        },
+        // `openWorkspace` already answers with a bootstrap payload.
+        { refresh: false },
+      );
     },
     [runAction],
   );

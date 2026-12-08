@@ -318,9 +318,9 @@ export const api = {
       : previewMode()
         ? Promise.resolve(PREVIEW_BRIDGE)
         : desktopOnly(),
-  cliConnections: () =>
+  cliConnections: (force?: boolean) =>
     isTauri()
-      ? invoke<CliConnection[]>('cli_connections')
+      ? invoke<CliConnection[]>('cli_connections', { force: force ?? false })
       : previewMode()
         ? Promise.resolve(PREVIEW_PAYLOAD.cliConnections)
         : previewMode()

@@ -397,6 +397,16 @@ export function App() {
   const chain = payload?.chain ?? { entries: [] };
   const storage = credentials[0]?.storage ?? 'memory';
 
+  // The footer asks a question about capabilities, not about the open task: an
+  // AI is "active" whenever any provider can answer — a stored key or a CLI that
+  // is already logged in — which is true from the very first prompt (before it,
+  // no task has claimed a provider yet).
+  const aiAvailable = useMemo(
+    () =>
+      credentials.some((item) => item.configured) || cliConnections.some((item) => item.connected),
+    [credentials, cliConnections],
+  );
+
   const runAction = useCallback(
     async (action: () => Promise<void>, options?: { refresh?: boolean }) => {
       setBusy(true);
@@ -870,7 +880,7 @@ export function App() {
 
       {hasWorkspace ? (
         <StatusBar
-          providerConnected={Boolean(payload.workspace.task.providerId)}
+          providerConnected={aiAvailable}
           branch={payload.workspace.branch}
           gitStatus={payload.workspace.gitStatus}
           sessionId={activeSessionId ?? payload.sessionId}

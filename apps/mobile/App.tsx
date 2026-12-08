@@ -56,6 +56,32 @@ function parsePairing(value: string): PairingPayload {
   return pairingPayloadSchema.parse(JSON.parse(value));
 }
 
+/**
+ * When the site itself is served by the desktop bridge, the pairing payload is
+ * one same-origin request away, so an iPhone pairs by opening the URL instead of
+ * scanning anything. Any other host (or the APK) simply gets null.
+ */
+async function fetchLocalPairing(): Promise<PairingPayload | null> {
+  if (!isWeb) return null;
+  try {
+    const response = await fetch('/api/pair', { cache: 'no-store' });
+    if (!response.ok) return null;
+    const payload = (await response.json()) as Record<string, unknown>;
+    return pairingPayloadSchema.parse({
+      version: payload.version,
+      ip: payload.ip,
+      port: payload.port,
+      sessionToken: payload.sessionToken,
+      workspaceName: payload.workspaceName,
+      expiresAt: payload.expiresAt,
+      ...(typeof payload.fingerprint === 'string' ? { fingerprint: payload.fingerprint } : {}),
+      ...(Array.isArray(payload.hosts) && payload.hosts.length > 0 ? { hosts: payload.hosts } : {}),
+    });
+  } catch {
+    return null;
+  }
+}
+
 /** Public download used when the site points people at the Android app. */
 const APK_URL = 'https://github.com/luizhmmachado/Vektoris/releases/latest';
 
@@ -124,6 +150,7 @@ function ChatBubble({ message }: { message: SessionChatMessage }) {
 export default function App() {
   const [scanning, setScanning] = useState(false);
   const [pairingText, setPairingText] = useState('');
+  const [localPairing, setLocalPairing] = useState<PairingPayload | null>(null);
   const [pairing, setPairing] = useState<PairingPayload | null>(null);
   const [connected, setConnected] = useState(false);
   const [patches, setPatches] = useState<PatchSummary[]>([]);
@@ -485,6 +512,19 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    // Safari on iOS cannot run the native scanner, so when the desktop serves
+    // this page its own payload is offered as a one-tap pairing.
+    if (!isWeb) return;
+    let active = true;
+    void fetchLocalPairing().then((payload) => {
+      if (active && payload) setLocalPairing(payload);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
     if (restoring) return;
     void setItem(STORAGE_KEYS.sessions, JSON.stringify(sessions)).catch(() => undefined);
   }, [sessions, restoring]);
@@ -651,12 +691,22 @@ export default function App() {
         <View style={styles.card}>
           <Text style={styles.section}>Conectar ao desktop</Text>
           <Text style={styles.muted}>
-            {isWeb
-              ? 'Escaneie o QR em Vektoris → Gerenciar IAs → Runtime, ou cole o payload JSON.'
-              : 'Escaneie o QR em Gerenciar IAs → Runtime ou cole o payload JSON.'}
+            {isWeb && localPairing
+              ? 'O Vektoris deste computador abriu o site. Entre com um toque — ou use o QR para outro desktop.'
+              : isWeb
+                ? 'Escaneie o QR em Vektoris → Gerenciar IAs → Runtime, ou cole o payload JSON.'
+                : 'Escaneie o QR em Gerenciar IAs → Runtime ou cole o payload JSON.'}
           </Text>
           {connectionError ? <Text style={styles.offlineText}>{connectionError}</Text> : null}
 
+          {isWeb && localPairing ? (
+            <Pressable
+              style={styles.primary}
+              onPress={() => void connect(localPairing).catch(() => undefined)}
+            >
+              <Text style={styles.buttonText}>Conectar a este computador</Text>
+            </Pressable>
+          ) : null}
           <Pressable style={styles.primary} onPress={() => void scan()}>
             <Text style={styles.buttonText}>
               {isWeb ? 'Ler o QR com a câmera' : 'Escanear QR code'}

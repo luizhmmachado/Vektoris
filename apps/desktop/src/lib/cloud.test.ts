@@ -25,7 +25,7 @@ const api = vi.hoisted(() => ({
 
 vi.mock('./api', () => ({ api, isTauri: api.isTauri }));
 
-import { runAgentTask } from './cloud';
+import { compactHistory, runAgentTask, truncateToolOutput } from './cloud';
 
 interface Reply {
   status: number;
@@ -113,7 +113,98 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+describe('history compaction', () => {
+  const base = { sessionId: 'session_1', createdAt: new Date().toISOString() };
+
+  it('drops previous-turn tool results and tool-call assistant messages', () => {
+    const history: ChatMessage[] = [
+      { ...base, id: randomUUID(), seq: 1, role: 'user', content: 'first' },
+      {
+        ...base, id: randomUUID(), seq: 2, role: 'assistant', content: null,
+        toolCalls: [{ id: 'c1', type: 'function', function: { name: 'list_workspace_files', arguments: '{}' } }],
+      },
+      { ...base, id: randomUUID(), seq: 3, role: 'tool', content: 'x'.repeat(400_000), toolCallId: 'c1' },
+      { ...base, id: randomUUID(), seq: 4, role: 'assistant', content: 'final answer' },
+      { ...base, id: randomUUID(), seq: 5, role: 'user', content: 'second' },
+    ];
+    const compacted = compactHistory(history);
+    expect(compacted.map((m) => m.role)).toEqual(['user', 'assistant', 'user']);
+    expect(compacted[1]?.content).toBe('final answer');
+  });
+
+  it('keeps the current turn intact', () => {
+    const history: ChatMessage[] = [
+      { ...base, id: randomUUID(), seq: 1, role: 'user', content: 'first' },
+      {
+        ...base, id: randomUUID(), seq: 2, role: 'assistant', content: null,
+        toolCalls: [{ id: 'c1', type: 'function', function: { name: 'list_workspace_files', arguments: '{}' } }],
+      },
+      { ...base, id: randomUUID(), seq: 3, role: 'tool', content: 'partial', toolCallId: 'c1' },
+    ];
+    expect(compactHistory(history)).toHaveLength(3);
+  });
+
+  it('bounds oversized tool output', () => {
+    const out = truncateToolOutput('a'.repeat(100_000));
+    expect(out.length).toBeLessThan(17_000);
+    expect(out).toContain('characters truncated by Vektoris');
+    expect(truncateToolOutput('short')).toBe('short');
+  });
+});
+
 describe('runAgentTask', () => {
+  it('does not replay previous-turn tool results to the provider', async () => {
+    const seen: string[] = [];
+    const server = await serve((_call, body) => {
+      seen.push(JSON.stringify(body.messages ?? []));
+      return {
+        status: 200,
+        body: {
+          model: 'test-model',
+          choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+        },
+      };
+    });
+    api.appendChatMessage.mockImplementation(async (input: Record<string, unknown>) => ({
+      id: randomUUID(), seq: 9, content: null, toolCalls: null, toolCallId: null,
+      providerId: null, model: null, createdAt: new Date().toISOString(), ...input,
+    }));
+    const stamp = new Date().toISOString();
+    const history: ChatMessage[] = [
+      { id: randomUUID(), sessionId: 'session_1', seq: 1, role: 'user', content: 'first', createdAt: stamp },
+      {
+        id: randomUUID(), sessionId: 'session_1', seq: 2, role: 'assistant', content: null, createdAt: stamp,
+        toolCalls: [{ id: 'c1', type: 'function', function: { name: 'list_workspace_files', arguments: '{}' } }],
+      },
+      { id: randomUUID(), sessionId: 'session_1', seq: 3, role: 'tool', content: 'HUGE-TOOL-OUTPUT', toolCallId: 'c1', createdAt: stamp },
+      { id: randomUUID(), sessionId: 'session_1', seq: 4, role: 'assistant', content: 'done first', createdAt: stamp },
+      { id: randomUUID(), sessionId: 'session_1', seq: 5, role: 'user', content: 'second prompt', createdAt: stamp },
+    ];
+    try {
+      await runAgentTask(payload([provider('a', server.baseUrl)]), {
+        sessionId: 'session_1', history, prompt: 'second prompt',
+      });
+      expect(seen[0]).not.toContain('HUGE-TOOL-OUTPUT');
+      expect(seen[0]).not.toContain('"role":"tool"');
+      expect(seen[0]).toContain('second prompt');
+    } finally {
+      server.server.close();
+    }
+  });
+
+  it('skips keyed providers without a keyring credential in Tauri mode', async () => {
+    api.isTauri.mockReturnValueOnce(true);
+    const keyed = { ...provider('a', 'http://127.0.0.1:1/v1'), requiresApiKey: true };
+    await expect(
+      runAgentTask(payload([keyed]), {
+        sessionId: 'session_1',
+        history: [userMessage('hi')],
+        prompt: 'hi',
+      }),
+    ).rejects.toThrow(/No provider is ready/);
+    expect(api.cloudFetch).not.toHaveBeenCalled();
+  });
+
   it('splits the Cloudflare Account ID and token before building the adapter', async () => {
     const server = await serve(() => ({
       status: 200,

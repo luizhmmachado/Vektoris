@@ -4,7 +4,9 @@ use std::path::{Component, Path, PathBuf};
 use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::diff::{apply_hunks_selected, parse_unified_diff, ChangeType, FileDiff, Hunk};
+use crate::diff::{
+    apply_hunks_selected, hunks_already_applied, parse_unified_diff, ChangeType, FileDiff, Hunk,
+};
 use crate::error::{CoreError, CoreResult};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -308,6 +310,18 @@ impl PatchStore {
             });
         }
 
+        // Re-applying an accepted patch must never touch the file again: the change is
+        // already there, so the hunks can no longer match their pre-image context.
+        if let Some(applied_at) = patch.applied_at.clone() {
+            return Ok(ApplyOutcome {
+                patch_id: patch_id.to_string(),
+                file_path: patch.file_path,
+                applied_hunks: 0,
+                bytes_written: 0,
+                applied_at,
+            });
+        }
+
         let selected_ids: Vec<String> = patch
             .selected_hunks()
             .into_iter()
@@ -325,29 +339,39 @@ impl PatchStore {
         } else {
             String::new()
         };
-
-        if patch.change_type == ChangeType::Deleted {
-            let _ = apply_hunks_selected(&existing, &patch.hunks, |hunk| {
-                selected_ids.contains(&hunk.id)
-            })?;
-            if target.exists() {
-                fs::remove_file(&target)?;
-            }
+        let already_applied = |hunk: &Hunk| selected_ids.contains(&hunk.id);
+        let mark_applied = |store: &mut PatchStore, hunks: usize| -> CoreResult<ApplyOutcome> {
             let applied_at = now_rfc3339();
-            let patch_mut = self.get_mut(patch_id).expect("patch exists");
+            let patch_mut = store.get_mut(patch_id).expect("patch exists");
             patch_mut.applied_at = Some(applied_at.clone());
-            return Ok(ApplyOutcome {
+            Ok(ApplyOutcome {
                 patch_id: patch_id.to_string(),
-                file_path: patch.file_path,
-                applied_hunks: selected_ids.len(),
+                file_path: patch.file_path.clone(),
+                applied_hunks: hunks,
                 bytes_written: 0,
                 applied_at,
-            });
+            })
+        };
+
+        if patch.change_type == ChangeType::Deleted {
+            if target.exists() {
+                apply_hunks_selected(&existing, &patch.hunks, already_applied)?;
+                fs::remove_file(&target)?;
+                return mark_applied(self, selected_ids.len());
+            }
+            // The file is gone already: the deletion this patch asks for happened.
+            return mark_applied(self, 0);
         }
 
-        let updated = apply_hunks_selected(&existing, &patch.hunks, |hunk| {
-            selected_ids.contains(&hunk.id)
-        })?;
+        let updated = match apply_hunks_selected(&existing, &patch.hunks, already_applied) {
+            Ok(updated) => updated,
+            Err(_) if hunks_already_applied(&existing, &patch.hunks, already_applied) => {
+                // A duplicate/stale patch for a change the workspace already has: accept
+                // it instead of failing on the vanished pre-image context.
+                return mark_applied(self, 0);
+            }
+            Err(error) => return Err(error),
+        };
 
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)?;
@@ -490,6 +514,79 @@ mod tests {
             fs::read_to_string(dir.path().join("file.txt")).expect("read"),
             "one\nTWO\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\nELEVEN\ntwelve\n"
         );
+    }
+
+    #[test]
+    fn applying_the_same_patch_twice_is_idempotent() {
+        let mut store = PatchStore::new();
+        let ids = store
+            .stage_unified_diff(DIFF, "m", None, None)
+            .expect("stage");
+        let patch_id = &ids[0];
+        store
+            .decide_patch(patch_id, PatchStatus::Approved, None)
+            .expect("approve");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("file.txt"), original()).expect("write");
+        let first = store
+            .apply_patch(patch_id, dir.path())
+            .expect("first apply");
+        assert_eq!(first.applied_hunks, 2);
+
+        let second = store
+            .apply_patch(patch_id, dir.path())
+            .expect("second apply");
+        assert_eq!(second.applied_hunks, 0);
+        assert_eq!(second.bytes_written, 0);
+        assert_eq!(
+            fs::read_to_string(dir.path().join("file.txt")).expect("read"),
+            "one\nTWO\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\nELEVEN\ntwelve\n"
+        );
+    }
+
+    #[test]
+    fn accepts_a_stale_duplicate_when_the_change_is_already_in_the_file() {
+        let mut store = PatchStore::new();
+        let ids = store
+            .stage_unified_diff(DIFF, "m", None, None)
+            .expect("stage");
+        let patch_id = &ids[0];
+        store
+            .decide_patch(patch_id, PatchStatus::Approved, None)
+            .expect("approve");
+
+        // The same change reached the file through another patch, so the pre-image
+        // context is gone and re-applying used to fail with ContextMismatch.
+        let applied = "one\nTWO\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\nELEVEN\ntwelve\n";
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("file.txt"), applied).expect("write");
+
+        let outcome = store.apply_patch(patch_id, dir.path()).expect("apply");
+        assert_eq!(outcome.applied_hunks, 0);
+        assert_eq!(outcome.bytes_written, 0);
+        assert_eq!(
+            fs::read_to_string(dir.path().join("file.txt")).expect("read"),
+            applied
+        );
+        assert!(store.require(patch_id).expect("patch").is_applied());
+    }
+
+    #[test]
+    fn accepts_a_deletion_whose_file_is_already_gone() {
+        let mut store = PatchStore::new();
+        let diff = "diff --git a/old.ts b/old.ts\ndeleted file mode 100644\n--- a/old.ts\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-bye\n";
+        let ids = store
+            .stage_unified_diff(diff, "m", None, None)
+            .expect("stage");
+        store
+            .decide_patch(&ids[0], PatchStatus::Approved, None)
+            .expect("approve");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outcome = store.apply_patch(&ids[0], dir.path()).expect("apply");
+        assert_eq!(outcome.applied_hunks, 0);
+        assert!(!dir.path().join("old.ts").exists());
     }
 
     #[test]

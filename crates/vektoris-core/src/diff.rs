@@ -498,6 +498,48 @@ where
     Ok(result)
 }
 
+/// True when every selected hunk already sits in the file as its post-image, meaning
+/// the change reached the target through another path: a duplicate patch staged from a
+/// stale baseline, a manual edit, or an earlier apply whose bookkeeping was lost.
+/// Re-applying then fails on the pre-image context that no longer exists, so callers
+/// use this to accept the operation as already done instead of erroring out.
+pub fn hunks_already_applied<F>(original: &str, hunks: &[Hunk], selected: F) -> bool
+where
+    F: Fn(&Hunk) -> bool,
+{
+    let lines: Vec<&str> = if original.is_empty() {
+        Vec::new()
+    } else {
+        original.split('\n').collect()
+    };
+
+    let chosen: Vec<&Hunk> = hunks.iter().filter(|hunk| selected(hunk)).collect();
+    if chosen.is_empty() {
+        return false;
+    }
+
+    chosen.iter().all(|hunk| {
+        let start = if hunk.new_start == 0 {
+            0
+        } else {
+            hunk.new_start as usize - 1
+        };
+        let post_image: Vec<&str> = hunk
+            .lines
+            .iter()
+            .filter(|line| line.kind != DiffLineKind::Deletion)
+            .map(|line| line.content.as_str())
+            .collect();
+        if start + post_image.len() > lines.len() {
+            return false;
+        }
+        post_image
+            .iter()
+            .enumerate()
+            .all(|(offset, expected)| lines[start + offset] == *expected)
+    })
+}
+
 fn apply_one_hunk(lines: &mut Vec<String>, hunk: &Hunk, start: usize) -> CoreResult<()> {
     let old_consumed = hunk
         .lines
@@ -654,6 +696,36 @@ export async function refreshSession(
             result,
             "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\nELEVEN\ntwelve\n"
         );
+    }
+
+    #[test]
+    fn detects_hunks_whose_post_image_is_already_in_the_file() {
+        let diff = r#"--- a/file.txt
++++ b/file.txt
+@@ -1,3 +1,3 @@
+ one
+-two
++TWO
+ three
+@@ -10,3 +10,3 @@
+ ten
+-eleven
++ELEVEN
+ twelve
+"#;
+        let files = parse_unified_diff(diff).expect("diff should parse");
+        let applied = "one\nTWO\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\nELEVEN\ntwelve\n";
+        let all = |_: &Hunk| true;
+
+        assert!(hunks_already_applied(applied, &files[0].hunks, all));
+        // Only the second hunk reached the file: the first one still has to be written.
+        let partial = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\nELEVEN\ntwelve\n";
+        assert!(!hunks_already_applied(partial, &files[0].hunks, all));
+        assert!(hunks_already_applied(
+            partial,
+            &files[0].hunks,
+            |hunk: &Hunk| { hunk.id == "hunk_1" }
+        ));
     }
 
     #[test]

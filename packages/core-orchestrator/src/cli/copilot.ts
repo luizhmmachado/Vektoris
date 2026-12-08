@@ -1,11 +1,5 @@
-import { randomUUID } from 'node:crypto';
-import fs from 'node:fs';
-import { mkdir, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-
 import type { TokenUsage } from '@vektoris/shared-protocol';
-import type { AdapterContext, CompletionRequest, CompletionResult } from '../types.js';
+import type { CompletionRequest } from '../types.js';
 import { BaseCliAgentAdapter } from './base.js';
 import { readJsonRecord, readNumber, readRecord } from './parse-utils.js';
 import { renderCompletionRequestAsPrompt } from './prompt.js';
@@ -35,34 +29,6 @@ const NON_INTERACTIVE_ARGS = [
   '--no-ask-user',
 ];
 
-/**
- * Copilot writes the token counters to a file instead of the transcript. The
- * file is opened per run and unlinked, so a failed run still leaves no trace.
- */
-async function consumeUsageFile(path: string): Promise<TokenUsage | null> {
-  try {
-    const parsed: unknown = JSON.parse(await readFile(path, 'utf8'));
-    if (typeof parsed !== 'object' || parsed === null) return null;
-    const details = (parsed as Record<string, unknown>).tokenDetails;
-    if (typeof details !== 'object' || details === null) return null;
-    const read = (key: string) => {
-      const bucket = (details as Record<string, unknown>)[key];
-      return typeof bucket === 'object' && bucket !== null
-        ? (readNumber(bucket as Record<string, unknown>, ['tokenCount']) ?? 0)
-        : 0;
-    };
-    // Cached input tokens were still sent to the model, so they count as prompt tokens.
-    const promptTokens = read('input') + read('cache_read') + read('cache_write');
-    const completionTokens = read('output');
-    if (promptTokens === 0 && completionTokens === 0) return null;
-    return { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens };
-  } catch {
-    return null;
-  } finally {
-    await rm(path, { force: true }).catch(() => undefined);
-  }
-}
-
 function usageFor(outputTokens: number): TokenUsage {
   return { promptTokens: 0, completionTokens: outputTokens, totalTokens: outputTokens };
 }
@@ -72,6 +38,9 @@ function usageFor(outputTokens: number): TokenUsage {
  * GitHub Copilot seat (Enterprise, Business, Student or Pro) either through
  * `copilot login` or through the COPILOT_GITHUB_TOKEN / GH_TOKEN / GITHUB_TOKEN
  * environment variables the CLI already understands.
+ *
+ * Copilot keeps the exact token counters in a file (`--usage-output-file`) instead
+ * of the transcript, so the spec asks the runner for them and Rust owns the file.
  */
 export class CopilotCliAdapter extends BaseCliAgentAdapter {
   constructor(options: CliAgentAdapterOptions) {
@@ -80,63 +49,16 @@ export class CopilotCliAdapter extends BaseCliAgentAdapter {
     });
   }
 
-  /** The counters file must exist as soon as the run starts writing it. */
-  override async complete(
-    request: CompletionRequest,
-    context?: AdapterContext,
-  ): Promise<CompletionResult> {
-    await this.ensureUsageDirectory();
-    return super.complete(request, context);
-  }
-
   buildRunSpec(request: CompletionRequest): CliSpawnSpec {
     const args = ['-p', renderCompletionRequestAsPrompt(request), ...NON_INTERACTIVE_ARGS];
     const model = this.resolveModel(request);
     // `auto` lets Copilot pick the model its entitlement covers.
     if (model !== 'auto') args.push('--model', model);
-    args.push('--usage-output-file', join(this.usageDirectory(), `${randomUUID()}.json`));
-    return { ...this.spawnBase(), args };
+    return { ...this.spawnBase(), args, usageFile: true };
   }
-
-  /** One private temp directory per adapter instance: one file per run. */
-  private usageDirectory(): string {
-    this.usagePath ??= join(tmpdir(), `vektoris-copilot-${process.pid}`);
-    return this.usagePath;
-  }
-
-  private usagePath?: string;
-
-  /** Copilot ignores the run when it cannot write the counters it was asked for. */
-  private async ensureUsageDirectory(): Promise<void> {
-    await mkdir(this.usageDirectory(), { recursive: true, mode: 0o700 }).catch(() => undefined);
-    if (this.usageCleanup) return;
-    // The directory holds nothing between runs, so it goes away with the process.
-    this.usageCleanup = true;
-    process.once('exit', () => {
-      try {
-        fs.rmSync(this.usageDirectory(), { recursive: true, force: true });
-      } catch {
-        // A read-only or already removed temp dir must not fail the shutdown.
-      }
-    });
-  }
-
-  private usageCleanup = false;
 
   buildLoginSpec(): CliSpawnSpec {
     return { ...this.spawnBase(), args: ['login', '--device-code'] };
-  }
-
-  /** Exact counters live in the file Copilot writes, not in the transcript. */
-  protected override async collectMeasuredUsage(
-    spec: CliSpawnSpec,
-    parsed: TokenUsage,
-  ): Promise<TokenUsage> {
-    const index = spec.args.lastIndexOf('--usage-output-file');
-    const usageFilePath = index === -1 ? undefined : spec.args[index + 1];
-    if (usageFilePath === undefined) return parsed;
-    const measured = await consumeUsageFile(usageFilePath);
-    return measured ?? parsed;
   }
 
   parseEventLine(line: string): CliStreamEvent | null {
@@ -157,8 +79,7 @@ export class CopilotCliAdapter extends BaseCliAgentAdapter {
         // the delivered answer is the message tagged with the final_answer phase.
         const final = phase === '' || phase === 'final_answer';
         if (text.length === 0) return null;
-        // Fallback usage: Copilot's JSONL carries no chat-usage record, so every assistant
-        // message reports its own output tokens and the base adapter keeps the last value.
+        // Fallback usage for runners without out-of-band counters.
         const outputTokens = readNumber(data, ['outputTokens']) ?? 0;
         return outputTokens === 0
           ? { type: 'message', role: 'assistant', text, final }

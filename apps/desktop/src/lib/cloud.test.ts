@@ -362,10 +362,12 @@ describe('runAgentTask', () => {
 
     expect(result.providerId).toBe('copilot-cli');
     expect(result.content).toBe('pronto');
+    // The counters file is Rust's job: the front end only flags that it is wanted.
     expect(api.runCliAgent).toHaveBeenCalledWith(
       'copilot-cli',
-      expect.arrayContaining(['--output-format', 'json', '--usage-output-file']),
+      expect.arrayContaining(['--output-format', 'json', '--allow-all-tools']),
       expect.any(String),
+      true,
     );
   });
 
@@ -405,6 +407,7 @@ describe('runAgentTask', () => {
       'opencode-cli',
       expect.arrayContaining(['run', '--format', 'json']),
       expect.any(String),
+      undefined,
     );
     expect(api.appendChatMessage).toHaveBeenCalledWith(
       expect.objectContaining({ role: 'assistant', providerId: 'opencode-cli' }),

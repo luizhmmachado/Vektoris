@@ -207,6 +207,7 @@ pub async fn run_cli_agent(
     provider_id: String,
     args: Vec<String>,
     run_id: String,
+    usage_file: Option<bool>,
 ) -> Result<serde_json::Value, String> {
     if !provider_exists(&provider_id) || !provider_is_cli(&provider_id) {
         return Err(format!("provider is not a CLI agent: {provider_id}"));
@@ -235,9 +236,18 @@ pub async fn run_cli_agent(
         }
         _ => return Err(format!("provider is not a CLI agent: {provider_id}")),
     };
+    // Copilot keeps exact counters out of the transcript, so the run is asked to write
+    // them to a file this side owns; the front end only receives the parsed numbers.
+    let counters_path = (usage_file.unwrap_or(false) && provider_id == "copilot-cli")
+        .then(vektoris_core::cli::copilot_usage_path);
     let mut spec = CliSpec::new(provider_id.clone(), command);
     for arg in args {
         spec = spec.arg(arg);
+    }
+    if let Some(path) = counters_path.as_ref() {
+        spec = spec
+            .arg("--usage-output-file")
+            .arg(path.to_string_lossy().to_string());
     }
     spec = spec.cwd(shadow_path);
 
@@ -302,12 +312,19 @@ pub async fn run_cli_agent(
         }
     }
 
+    let usage = counters_path.as_ref().and_then(|path| {
+        let contents = std::fs::read_to_string(path).ok();
+        let _ = std::fs::remove_file(path);
+        contents.and_then(|text| vektoris_core::cli::parse_copilot_usage(&text))
+    });
+
     Ok(serde_json::json!({
         "providerId": provider,
         "exitCode": result.exit_code,
         "stdout": result.stdout,
         "stderr": result.stderr,
         "stagedPatchIds": staged_ids,
+        "usage": usage,
     }))
 }
 

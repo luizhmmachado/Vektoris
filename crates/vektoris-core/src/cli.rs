@@ -444,6 +444,55 @@ pub fn login_spec(provider_id: &str) -> CoreResult<CliSpec> {
     }
 }
 
+/// Token counters as the front end expects them (`TokenUsage` in shared-protocol).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenUsage {
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub total_tokens: u64,
+}
+
+/// Copilot keeps exact counters out of the transcript and writes them to the file
+/// named by `--usage-output-file`. The path lives in a per-process directory so a
+/// crashed run cannot be read as another run's counters.
+pub fn copilot_usage_path() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("vektoris-copilot-{}", std::process::id()));
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or_default();
+    dir.join(format!("usage-{stamp}.json"))
+}
+
+/// Reads the counters Copilot wrote. `input + cache_read + cache_write` is the
+/// prompt the model actually saw, which is what the other providers report.
+pub fn parse_copilot_usage(contents: &str) -> Option<TokenUsage> {
+    let value: serde_json::Value = serde_json::from_str(contents).ok()?;
+    let count = |path: &[&str]| -> u64 {
+        let mut cursor = &value;
+        for key in path {
+            match cursor.get(*key) {
+                Some(next) => cursor = next,
+                None => return 0,
+            }
+        }
+        cursor.as_u64().unwrap_or_default()
+    };
+    let prompt = count(&["tokenDetails", "input", "tokenCount"])
+        + count(&["tokenDetails", "cache_read", "tokenCount"])
+        + count(&["tokenDetails", "cache_write", "tokenCount"]);
+    let completion = count(&["tokenDetails", "output", "tokenCount"]);
+    if prompt == 0 && completion == 0 {
+        return None;
+    }
+    Some(TokenUsage {
+        prompt_tokens: prompt,
+        completion_tokens: completion,
+        total_tokens: prompt + completion,
+    })
+}
+
 /// Runs a CLI with piped stdio. Output is streamed line by line.
 pub fn run_process<F>(spec: &CliSpec, on_line: F) -> CoreResult<ProcessResult>
 where
@@ -799,6 +848,30 @@ mod tests {
             login_spec("copilot-cli").expect("copilot").args,
             vec!["login", "--device-code"]
         );
+    }
+
+    #[test]
+    fn parses_copilot_token_counters() {
+        // Shape written by Copilot CLI 1.0.122.
+        let usage = parse_copilot_usage(
+            r#"{"totalPremiumRequestCost":1,"totalUserRequests":1,
+               "tokenDetails":{"input":{"tokenCount":200},
+                              "cache_read":{"tokenCount":50},
+                              "cache_write":{"tokenCount":0},
+                              "output":{"tokenCount":5}}}"#,
+        )
+        .expect("counters");
+        assert_eq!(
+            usage,
+            TokenUsage {
+                prompt_tokens: 250,
+                completion_tokens: 5,
+                total_tokens: 255,
+            }
+        );
+        // A file without counters must not be reported as a zero-usage run.
+        assert!(parse_copilot_usage(r#"{"tokenDetails":{}}"#).is_none());
+        assert!(parse_copilot_usage("not json").is_none());
     }
 
     #[test]

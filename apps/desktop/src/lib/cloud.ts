@@ -273,11 +273,13 @@ class TauriCliRunner implements CliProcessRunner {
     };
     signal?.addEventListener('abort', onAbort, { once: true });
     try {
-      const result = await api.runCliAgent(this.providerId, spec.args, runId);
+      const result = await api.runCliAgent(this.providerId, spec.args, runId, spec.usageFile);
       return {
         exitCode: result.exitCode,
         stdout: result.stdout,
         stderr: result.stderr,
+        // Rust owns the counters file; it arrives already parsed, never as a path.
+        ...(result.usage ? { usage: result.usage } : {}),
       };
     } finally {
       signal?.removeEventListener('abort', onAbort);

@@ -133,20 +133,6 @@ export abstract class BaseCliAgentAdapter implements CliAgentAdapter {
     return events;
   }
 
-  /**
-   * Hook run right after the process finishes, before the transcript is judged.
-   * CLIs that keep exact counters outside stdout (a usage file, a side channel)
-   * override it; the default keeps the usage parsed from the stream. Copilot
-   * needs it because its JSONL only carries per-message output counts.
-   */
-  protected async collectMeasuredUsage(
-    spec: CliSpawnSpec,
-    parsed: TokenUsage,
-  ): Promise<TokenUsage> {
-    void spec;
-    return parsed;
-  }
-
   async complete(request: CompletionRequest, context?: AdapterContext): Promise<CompletionResult> {
     const spec = this.buildRunSpec(request);
     const controller = new AbortController();
@@ -195,8 +181,9 @@ export abstract class BaseCliAgentAdapter implements CliAgentAdapter {
       for (const event of this.parseStdout(result.stdout)) emit(event);
     }
 
-    const parsedUsage = collectUsage(events);
-    const usage = await this.collectMeasuredUsage(spec, parsedUsage);
+    // A runner that captured exact counters out of band wins over the transcript,
+    // which for some CLIs only carries per-message output counts.
+    const usage = result.usage ?? collectUsage(events);
 
     const errorMessages = events
       .filter(

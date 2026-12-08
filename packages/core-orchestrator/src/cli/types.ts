@@ -7,6 +7,12 @@ export interface CliSpawnSpec {
   cwd?: string;
   env?: Record<string, string>;
   stdin?: string;
+  /**
+   * The CLI reports exact token counters out of band instead of on stdout.
+   * The runner owns the file and returns the numbers as `CliProcessResult.usage`,
+   * so the adapter never needs filesystem access of its own.
+   */
+  usageFile?: boolean;
 }
 
 export interface CliProcessResult {
@@ -14,6 +20,8 @@ export interface CliProcessResult {
   stdout: string;
   stderr: string;
   signal?: string | null;
+  /** Counters the runner captured out of band, when `CliSpawnSpec.usageFile` is set. */
+  usage?: TokenUsage;
 }
 
 export interface CliProcessRunOptions {

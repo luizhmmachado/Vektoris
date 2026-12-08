@@ -272,7 +272,7 @@ export const api = {
       : previewMode()
         ? previewNull()
         : desktopOnly(),
-  runCliAgent: (providerId: string, args: string[], runId: string) =>
+  runCliAgent: (providerId: string, args: string[], runId: string, usageFile?: boolean) =>
     isTauri()
       ? invoke<{
           providerId: string;
@@ -280,7 +280,8 @@ export const api = {
           stdout: string;
           stderr: string;
           stagedPatchIds: string[];
-        }>('run_cli_agent', { providerId, args, runId })
+          usage?: { promptTokens: number; completionTokens: number; totalTokens: number } | null;
+        }>('run_cli_agent', { providerId, args, runId, usageFile: usageFile ?? false })
       : previewMode()
         ? previewNull()
         : desktopOnly(),

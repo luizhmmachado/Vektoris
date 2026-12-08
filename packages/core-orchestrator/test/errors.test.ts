@@ -89,5 +89,9 @@ describe('ProviderFailure', () => {
 
     const existing = new ProviderFailure('quota_exhausted', 'quota');
     expect(providerFailureFromUnknown(existing, 'groq').providerId).toBe('groq');
+
+    const fromString = providerFailureFromUnknown('no shadow worktree is attached', 'opencode-cli');
+    expect(fromString).toMatchObject({ kind: 'unavailable', providerId: 'opencode-cli' });
+    expect(fromString.message).toBe('no shadow worktree is attached');
   });
 });

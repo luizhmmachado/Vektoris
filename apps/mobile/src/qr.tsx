@@ -7,7 +7,7 @@
 // JavaScript with a small bundled decoder. Either way the caller receives the
 // same string the native scanner would have handed over.
 import { useEffect, useRef, useState, type ComponentType } from 'react';
-import { Platform } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import jsQR from 'jsqr';
 
@@ -57,6 +57,22 @@ export function CameraScanner({ onScanned }: { onScanned: (data: string) => void
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [permission?.granted]);
 
+  if (permission && !permission.granted) {
+    // A denied camera used to leave a black preview on screen, which looks like
+    // a broken scanner instead of a permission the user can still fix.
+    return (
+      <View style={styles.permission}>
+        <Text style={styles.permissionTitle}>A câmera está bloqueada</Text>
+        <Text style={styles.permissionCopy}>
+          Libere o acesso em Ajustes → Apps → Vektoris → Permissões → Câmera, ou toque abaixo.
+        </Text>
+        <Pressable style={styles.permissionButton} onPress={() => void requestPermission()}>
+          <Text style={styles.permissionButtonText}>Permitir câmera</Text>
+        </Pressable>
+      </View>
+    );
+  }
+
   return (
     <CameraViewCompat
       style={{ flex: 1 }}
@@ -65,6 +81,26 @@ export function CameraScanner({ onScanned }: { onScanned: (data: string) => void
     />
   );
 }
+
+const styles = StyleSheet.create({
+  permission: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
+    padding: 24,
+    backgroundColor: '#14171c',
+  },
+  permissionTitle: { color: '#eceef2', fontSize: 18, fontWeight: '600' },
+  permissionCopy: { color: '#a9b0ba', textAlign: 'center', lineHeight: 20 },
+  permissionButton: {
+    backgroundColor: '#bacdf8',
+    borderRadius: 8,
+    paddingHorizontal: 18,
+    paddingVertical: 12,
+  },
+  permissionButtonText: { color: '#18243a', fontWeight: '600' },
+});
 
 /**
  * Browser scanner. Safari on iOS has no Barcode Detection API, so the QR is

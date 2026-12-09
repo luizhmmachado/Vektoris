@@ -1,0 +1,62 @@
+name: Tests
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  typescript:
+    name: TypeScript and protocol tests
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.26.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # The apps import the built protocol package, so the order matters here.
+      - run: pnpm --filter @vektoris/shared-protocol build
+      - run: pnpm --filter @vektoris/core-orchestrator build
+      - name: Typecheck every package
+        run: |
+          pnpm --filter @vektoris/desktop exec tsc --noEmit
+          pnpm --filter @vektoris/mobile exec tsc --noEmit
+      - name: Unit tests
+        run: |
+          pnpm --filter @vektoris/shared-protocol test
+          pnpm --filter @vektoris/core-orchestrator test
+          pnpm --filter @vektoris/desktop test
+
+  rust:
+    name: Rust core and desktop tests
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            apps/desktop/src-tauri
+            crates/vektoris-core
+      - name: Core tests
+        run: cargo test --manifest-path crates/vektoris-core/Cargo.toml
+      - name: Desktop tests
+        run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml

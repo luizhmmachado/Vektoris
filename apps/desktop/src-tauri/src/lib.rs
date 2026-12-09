@@ -103,6 +103,8 @@ pub fn run() {
             commands::cancel_process,
             commands::bridge_status,
             commands::bridge_pairing,
+            commands::bridge_preferences,
+            commands::save_bridge_preferences,
             commands::open_external,
         ])
         .run(tauri::generate_context!())

@@ -24,6 +24,27 @@ pub const EVENT_PROCESS_EXIT: &str = "vektoris://process-exit";
 pub const EVENT_TOAST: &str = "vektoris://toast";
 pub const EVENT_CLI_HANDOFF: &str = "vektoris://cli-handoff";
 pub const EVENT_USAGE: &str = "vektoris://usage";
+/// Emitted when a phone switched the open project; the window re-reads everything.
+pub const EVENT_PROJECT_CHANGED: &str = "vektoris://project-changed";
+
+/// Preferences that only affect the LAN companion, kept out of the provider
+/// catalog so they survive a reset of the model chain.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BridgeSettings {
+    /// The phone may open any folder, not only the recent projects. Off by
+    /// default: with it on, whoever holds the session token can point the agent
+    /// at any directory on this machine.
+    pub allow_any_project: bool,
+}
+
+impl Default for BridgeSettings {
+    fn default() -> Self {
+        Self {
+            allow_any_project: false,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -191,6 +212,7 @@ pub struct Inner {
     pub cli_runs: Mutex<HashMap<String, Arc<AtomicBool>>>,
     pub timeline: Mutex<Vec<TimelineEntry>>,
     pub recent_workspaces: Mutex<Vec<String>>,
+    pub bridge_settings: Mutex<BridgeSettings>,
     pub custom_providers: Mutex<Vec<serde_json::Value>>,
     pub sessions: SessionStore,
     pub session_id: String,
@@ -249,6 +271,7 @@ impl AppState {
             cli_runs: Mutex::new(HashMap::new()),
             timeline: Mutex::new(Vec::new()),
             recent_workspaces: Mutex::new(load_recent_workspaces(&data_dir)),
+            bridge_settings: Mutex::new(load_bridge_settings(&data_dir)),
             custom_providers: Mutex::new(load_custom_providers(&data_dir)),
             sessions,
             session_id: format!("session-{}", &Uuid::new_v4().to_string()[..8]),
@@ -597,6 +620,66 @@ impl AppState {
             .ok_or_else(|| "no shadow worktree is attached".to_string())?;
         capture_diff(&shadow.path).map_err(|error| error.to_string())
     }
+
+    pub fn bridge_settings(&self) -> BridgeSettings {
+        self.inner
+            .bridge_settings
+            .lock()
+            .map(|settings| settings.clone())
+            .unwrap_or_default()
+    }
+
+    /// Persists the companion preferences before they take effect, so a crash
+    /// never leaves the machine more open than the setting says.
+    pub fn set_allow_any_project(&self, allow: bool) -> Result<BridgeSettings, String> {
+        let next = BridgeSettings {
+            allow_any_project: allow,
+        };
+        let path = self.inner.data_dir.join(BRIDGE_SETTINGS_FILE);
+        let json = serde_json::to_string_pretty(&next).map_err(|error| error.to_string())?;
+        fs::write(&path, format!("{json}\n")).map_err(|error| error.to_string())?;
+        let mut settings = self
+            .inner
+            .bridge_settings
+            .lock()
+            .map_err(|error| error.to_string())?;
+        *settings = next.clone();
+        Ok(next)
+    }
+
+    /// The project the window has open, as the phone sees it.
+    pub fn current_project(&self) -> Option<(String, String)> {
+        let workspace = self.lock_workspace().ok()?;
+        if workspace.root.as_os_str().is_empty() {
+            return None;
+        }
+        Some((
+            workspace.name.clone(),
+            workspace.root.to_string_lossy().to_string(),
+        ))
+    }
+
+    /// Recent projects, newest first. This is the allowlist the phone picks from
+    /// while free switching is off: every entry was chosen by someone at the
+    /// desktop at least once.
+    pub fn recent_projects(&self) -> Vec<(String, String)> {
+        self.inner
+            .recent_workspaces
+            .lock()
+            .map(|list| {
+                list.iter()
+                    .map(|path| (project_name(path), path.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    }
+
+    /// True while an agent run owns the timeline and the patch queue.
+    pub fn task_running(&self) -> bool {
+        self.lock_workspace()
+            .map(|workspace| workspace.task.status == "running")
+            .unwrap_or(false)
+    }
 }
 
 pub fn now() -> String {
@@ -623,6 +706,26 @@ fn load_recent_workspaces(data_dir: &Path) -> Vec<String> {
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default()
+}
+
+const BRIDGE_SETTINGS_FILE: &str = "bridge-settings.json";
+
+fn load_bridge_settings(data_dir: &Path) -> BridgeSettings {
+    fs::read_to_string(data_dir.join(BRIDGE_SETTINGS_FILE))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// Folder name shown for a project path; the phone gets the same label the
+/// window shows, never the full tree.
+pub fn project_name(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .and_then(|value| value.to_str())
+        .filter(|value| !value.is_empty())
+        .unwrap_or(path)
+        .to_string()
 }
 
 fn load_custom_providers(data_dir: &Path) -> Vec<serde_json::Value> {

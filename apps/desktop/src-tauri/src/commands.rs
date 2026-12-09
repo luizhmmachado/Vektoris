@@ -119,7 +119,7 @@ fn emit_timeline(app: &AppHandle, entry: &TimelineEntry) {
     let _ = app.emit(EVENT_TIMELINE, entry);
 }
 
-fn emit_status(app: &AppHandle, state: &AppState) {
+pub(crate) fn emit_status(app: &AppHandle, state: &AppState) {
     if let Ok(workspace) = state.lock_workspace() {
         let _ = app.emit(EVENT_STATUS, workspace.task.clone());
     }
@@ -1114,6 +1114,43 @@ pub fn bridge_status(state: State<'_, AppState>) -> Result<serde_json::Value, St
         "pairing": pairing,
         "qrDataUrl": pairing_qr_base64(&state.inner.bridge),
     }))
+}
+
+/// Companion preferences the phone has to obey; read by the Runtime tab so the
+/// toggle reflects what is saved, not what the window remembers.
+#[tauri::command(rename_all = "camelCase")]
+pub fn bridge_preferences(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let settings = state.bridge_settings();
+    Ok(serde_json::json!({
+        "allowAnyProject": settings.allow_any_project,
+        "recentProjects": state
+            .recent_projects()
+            .into_iter()
+            .map(|(name, path)| serde_json::json!({ "name": name, "path": path }))
+            .collect::<Vec<_>>(),
+    }))
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn save_bridge_preferences(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    allow_any_project: bool,
+) -> Result<serde_json::Value, String> {
+    let settings = state.set_allow_any_project(allow_any_project)?;
+    // Phones already connected must see the new rule without re-pairing.
+    let _ = app.emit(
+        crate::state::EVENT_TOAST,
+        serde_json::json!({
+            "kind": if settings.allow_any_project { "warning" } else { "info" },
+            "message": if settings.allow_any_project {
+                "O celular pode abrir qualquer pasta deste computador"
+            } else {
+                "O celular só pode abrir os projetos recentes"
+            },
+        }),
+    );
+    Ok(serde_json::json!({ "allowAnyProject": settings.allow_any_project }))
 }
 
 #[tauri::command(rename_all = "camelCase")]

@@ -21,8 +21,10 @@ use crate::state::{AppState, TimelineEntry};
 
 pub const EVENT_CHAT: &str = "vektoris://chat";
 pub const EVENT_CHAT_SESSIONS: &str = "vektoris://chat-sessions";
+/// Asks the window to show a conversation created or selected on the phone.
+pub const EVENT_CHAT_OPEN: &str = "vektoris://chat-open";
 
-fn emit_sessions(app: &AppHandle, state: &AppState) {
+pub(crate) fn emit_sessions(app: &AppHandle, state: &AppState) {
     let root = state
         .lock_workspace()
         .map(|workspace| workspace.root.to_string_lossy().to_string())

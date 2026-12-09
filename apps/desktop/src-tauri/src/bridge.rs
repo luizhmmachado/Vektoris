@@ -30,6 +30,7 @@ use uuid::Uuid;
 
 use crate::state::{now, AppState, TimelineEntry};
 use tauri::{AppHandle, Emitter, Manager};
+use vektoris_core::CoreError;
 
 const DEFAULT_PORT: u16 = 47_921;
 const PROTOCOL_VERSION: u8 = 1;
@@ -293,6 +294,22 @@ mod tests {
     }
 
     #[test]
+    fn only_recent_projects_are_openable_until_free_choice_is_enabled() {
+        let recents = vec![
+            ("projeto-a".to_string(), "/work/projeto-a".to_string()),
+            ("projeto-b".to_string(), "/work/projeto-b/".to_string()),
+        ];
+        assert!(project_allowed(false, &recents, "/work/projeto-a"));
+        // A trailing slash or an unresolved path is the same project.
+        assert!(project_allowed(false, &recents, "/work/projeto-b"));
+        assert!(!project_allowed(false, &recents, "/home/user/.ssh"));
+        assert!(!project_allowed(false, &[], "/work/projeto-a"));
+        // Free choice is exactly what the owner enabled, nothing else.
+        assert!(project_allowed(true, &recents, "/home/user/.ssh"));
+        assert!(project_allowed(true, &[], "/"));
+    }
+
+    #[test]
     fn keeps_only_reachable_alternates() {
         let hosts = merge_hosts(
             "192.168.0.5",
@@ -356,7 +373,10 @@ mod tests {
         );
         assert_eq!(site_relative("/../../etc/passwd"), None);
         assert_eq!(site_relative("/a/../../b"), None);
-        assert_eq!(site_content_type(Path::new("index.html")), "text/html; charset=utf-8");
+        assert_eq!(
+            site_content_type(Path::new("index.html")),
+            "text/html; charset=utf-8"
+        );
         assert_eq!(
             site_content_type(Path::new("_expo/main.js")),
             "text/javascript; charset=utf-8"
@@ -580,11 +600,7 @@ async fn handle_command(context: &ServerContext, socket: &mut WebSocket, raw: &s
             crate::commands::emit_patches(&context.app, &context.state);
         }
         "new_chat_session" => {
-            let workspace_root = context
-                .state
-                .lock_workspace()
-                .map(|workspace| workspace.root.to_string_lossy().to_string())
-                .unwrap_or_default();
+            let workspace_root = workspace_root(&context.state);
             let detail = match context
                 .state
                 .sessions()
@@ -595,26 +611,203 @@ async fn handle_command(context: &ServerContext, socket: &mut WebSocket, raw: &s
                     return send_error(socket, None, "chat_create_failed", &error.to_string()).await
                 }
             };
-            let workspace_root = context
+            crate::chat::emit_sessions(&context.app, &context.state);
+            // Every paired client follows the new conversation, including the
+            // desktop window, which otherwise kept showing the old one.
+            context
+                .hub
+                .publish(chat_history_event(&context.state, Some(&detail)));
+            let _ = context.app.emit(
+                crate::chat::EVENT_CHAT_OPEN,
+                json!({ "sessionId": detail.summary.id }),
+            );
+        }
+        "rename_chat_session" | "delete_chat_session" => {
+            let Some(session_id) = command.get("sessionId").and_then(Value::as_str) else {
+                return send_error(socket, None, "invalid_command", "sessionId is required").await;
+            };
+            let running = context
                 .state
                 .lock_workspace()
-                .map(|workspace| workspace.root.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let sessions = context
-                .state
-                .sessions()
-                .list_sessions(Some(&workspace_root))
-                .unwrap_or_default();
-            let _ = context.app.emit(
-                crate::chat::EVENT_CHAT_SESSIONS,
-                json!({ "sessions": sessions }),
-            );
-            let event = json!({
-                "type": "chat_history",
-                "sessions": sessions,
-                "session": detail,
-            });
+                .map(|workspace| {
+                    workspace.task.id == session_id && workspace.task.status == "running"
+                })
+                .unwrap_or(false);
+            if running {
+                return send_error(
+                    socket,
+                    None,
+                    "chat_busy",
+                    "Essa conversa está em execução. Interrompa a IA antes de mexer nela.",
+                )
+                .await;
+            }
+            if command_type == "delete_chat_session" {
+                match context.state.sessions().delete_session(session_id) {
+                    Ok(()) => {}
+                    // Two phones racing on the same row: the loser gets the
+                    // outcome it wanted anyway, said in plain words.
+                    Err(CoreError::UnknownSession(_)) => {
+                        return send_error(
+                            socket,
+                            None,
+                            "chat_missing",
+                            "Essa conversa já não existe neste desktop.",
+                        )
+                        .await
+                    }
+                    Err(error) => {
+                        return send_error(
+                            socket,
+                            None,
+                            "chat_delete_failed",
+                            &format!("Não foi possível excluir: {error}"),
+                        )
+                        .await
+                    }
+                }
+            } else {
+                let title = command
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or_default();
+                if title.is_empty() || title.chars().count() > 120 {
+                    return send_error(
+                        socket,
+                        None,
+                        "invalid_command",
+                        "O nome da conversa precisa ter entre 1 e 120 caracteres.",
+                    )
+                    .await;
+                }
+                match context.state.sessions().rename_session(session_id, title) {
+                    Ok(()) => {}
+                    Err(CoreError::UnknownSession(_)) => {
+                        return send_error(
+                            socket,
+                            None,
+                            "chat_missing",
+                            "Essa conversa já não existe neste desktop.",
+                        )
+                        .await
+                    }
+                    Err(error) => {
+                        return send_error(
+                            socket,
+                            None,
+                            "chat_rename_failed",
+                            &format!("Não foi possível renomear: {error}"),
+                        )
+                        .await
+                    }
+                }
+            }
+            crate::chat::emit_sessions(&context.app, &context.state);
+            context.hub.publish(chat_sessions_event(&context.state));
+        }
+        "request_projects" => {
+            let event = project_event(&context.state);
             let _ = socket.send(Message::Text(event.to_string().into())).await;
+        }
+        "open_project" => {
+            let Some(requested) = command.get("path").and_then(Value::as_str) else {
+                return send_error(socket, None, "invalid_command", "path is required").await;
+            };
+            if context.state.task_running() {
+                return send_error(
+                    socket,
+                    None,
+                    "task_running",
+                    "A IA está trabalhando neste projeto. Interrompa a execução antes de trocar.",
+                )
+                .await;
+            }
+            let canonical = match fs::canonicalize(requested) {
+                Ok(path) if path.is_dir() => path,
+                Ok(_) => {
+                    return send_error(
+                        socket,
+                        None,
+                        "project_not_found",
+                        "Esse caminho não é uma pasta.",
+                    )
+                    .await
+                }
+                Err(_) => {
+                    return send_error(
+                        socket,
+                        None,
+                        "project_not_found",
+                        &format!("A pasta {requested} não existe neste computador."),
+                    )
+                    .await
+                }
+            };
+            let target = canonical.to_string_lossy().to_string();
+            let allow_any = context.state.bridge_settings().allow_any_project;
+            let recents = context.state.recent_projects();
+            // The desktop owner decides: recent projects only, or any folder.
+            if !project_allowed(allow_any, &recents, &target) {
+                return send_error(
+                    socket,
+                    None,
+                    "project_not_allowed",
+                    "O celular só pode abrir os projetos recentes. Ative “Permitir troca livre de projetos” no Vektoris do computador para abrir outra pasta.",
+                )
+                .await;
+            }
+            match context.state.open_workspace(&target) {
+                Ok(payload) => {
+                    // A project with no conversation yet gets one, exactly like the
+                    // window does when the user opens a folder there.
+                    let created = if sessions_for_workspace(&context.state).is_empty() {
+                        context
+                            .state
+                            .sessions()
+                            .create_session(&payload.workspace.root, None)
+                            .ok()
+                    } else {
+                        None
+                    };
+                    crate::commands::emit_patches(&context.app, &context.state);
+                    crate::commands::emit_status(&context.app, &context.state);
+                    crate::chat::emit_sessions(&context.app, &context.state);
+                    let _ = context.app.emit(
+                        crate::state::EVENT_PROJECT_CHANGED,
+                        json!({ "name": payload.workspace.name, "root": payload.workspace.root }),
+                    );
+                    let _ = context.app.emit(
+                        crate::state::EVENT_TOAST,
+                        json!({
+                            "kind": "info",
+                            "message": format!("Projeto trocado pelo celular: {}", payload.workspace.name),
+                        }),
+                    );
+                    // Every client reloads from the hello: the chat list and the
+                    // project name of the previous workspace no longer apply.
+                    context.hub.publish(hello_event(&context.state));
+                    context.hub.publish(project_event(&context.state));
+                    context
+                        .hub
+                        .publish(chat_history_event(&context.state, created.as_ref()));
+                    if let Some(detail) = created {
+                        let _ = context.app.emit(
+                            crate::chat::EVENT_CHAT_OPEN,
+                            json!({ "sessionId": detail.summary.id }),
+                        );
+                    }
+                }
+                Err(error) => {
+                    send_error(
+                        socket,
+                        None,
+                        "project_open_failed",
+                        &format!("Não foi possível abrir {requested}: {error}"),
+                    )
+                    .await
+                }
+            }
         }
         "request_chat" => {
             let workspace_root = context
@@ -719,6 +912,72 @@ fn hello_event(state: &AppState) -> Value {
         "workspaceName": workspace.as_ref().map(|value| value.name.clone()).unwrap_or_else(|| "Vektoris".to_string()),
         "serverTime": now(), "providers": [], "pendingPatches": patches, "sessions": sessions
     })
+}
+
+fn workspace_root(state: &AppState) -> String {
+    state
+        .lock_workspace()
+        .map(|workspace| workspace.root.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+fn sessions_for_workspace(state: &AppState) -> Vec<vektoris_core::session::SessionSummary> {
+    let root = workspace_root(state);
+    let scope = if root.is_empty() {
+        None
+    } else {
+        Some(root.as_str())
+    };
+    state.sessions().list_sessions(scope).unwrap_or_default()
+}
+
+fn chat_sessions_event(state: &AppState) -> Value {
+    json!({ "type": "chat_sessions", "sessions": sessions_for_workspace(state) })
+}
+
+fn chat_history_event(
+    state: &AppState,
+    session: Option<&vektoris_core::session::SessionDetail>,
+) -> Value {
+    json!({
+        "type": "chat_history",
+        "sessions": sessions_for_workspace(state),
+        "session": session,
+    })
+}
+
+/// The project list frozen into the event the phone renders.
+fn project_event(state: &AppState) -> Value {
+    let project = |(name, path): (String, String)| json!({ "name": name, "path": path });
+    let current = state.current_project().map(project);
+    let recents = state
+        .recent_projects()
+        .into_iter()
+        .map(project)
+        .collect::<Vec<_>>();
+    json!({
+        "type": "projects",
+        "current": current,
+        "recents": recents,
+        "allowAnyPath": state.bridge_settings().allow_any_project,
+    })
+}
+
+/// Compares folders by their resolved path, so `/home/x/proj/` and a symlink
+/// to it count as the same project when the phone asks for a recent one.
+fn same_project(left: &str, right: &str) -> bool {
+    let resolve = |value: &str| {
+        fs::canonicalize(value)
+            .map(|path| path.to_string_lossy().to_string())
+            .unwrap_or_else(|_| value.trim_end_matches('/').to_string())
+    };
+    resolve(left) == resolve(right)
+}
+
+/// The security gate for `open_project`: free choice only when the desktop
+/// owner turned it on, otherwise the folder must already be a recent project.
+fn project_allowed(allow_any: bool, recents: &[(String, String)], target: &str) -> bool {
+    allow_any || recents.iter().any(|(_, path)| same_project(path, target))
 }
 
 fn patch_summary(patch: &vektoris_core::patch::PatchRecord) -> Value {

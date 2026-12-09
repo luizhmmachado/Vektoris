@@ -1,4 +1,5 @@
 import {
+  AllProvidersFailedError,
   FallbackChain,
   Orchestrator,
   ProviderHealthRegistry,
@@ -12,6 +13,7 @@ import {
 } from '@vektoris/core-orchestrator';
 import type { ChatMessage, PendingPatch } from '@vektoris/shared-protocol';
 import { api, isTauri } from './api';
+import { describeAllFailures, describeHandoff } from './failure-copy';
 import type {
   BootstrapPayload,
   ChatMessage as StoredChatMessage,
@@ -421,7 +423,7 @@ export async function runAgentTask(
   });
   if (adapters.length === 0) {
     throw new Error(
-      'No provider is ready. Add an API key, log in to a CLI agent, or enable a local model in Settings.',
+      'Nenhuma IA está pronta. Adicione uma chave de API, entre em um agente CLI ou habilite um modelo local em Gerenciar IAs.',
     );
   }
 
@@ -458,6 +460,8 @@ export async function runAgentTask(
 
   let stagedPatches: PendingPatch[] = payload.patches.filter((patch) => patch.status === 'pending');
   let streamingProviderId = adapters[0]?.id ?? 'unknown';
+  /** Last failed attempt per provider, so the handoff note can explain the why. */
+  const failures = new Map<string, { failureKind: string | null; errorMessage: string | null }>();
   const health = new ProviderHealthRegistry();
   health.hydrate(persistedHealth(payload.providerHealth));
 
@@ -481,10 +485,17 @@ export async function runAgentTask(
         streamingProviderId = event.toProviderId;
         options.onReset?.(event.toProviderId);
       }
+      const failure =
+        event.fromProviderId === null ? undefined : failures.get(event.fromProviderId);
       void api
         .recordTimeline(
           'handoff',
-          `Context handoff ${event.fromProviderId ?? 'unknown'} → ${event.toProviderId ?? 'none'} (${event.reason})`,
+          describeHandoff({
+            fromProviderId: event.fromProviderId,
+            toProviderId: event.toProviderId,
+            reason: event.reason,
+            ...(failure === undefined ? {} : { attempt: failure }),
+          }),
           event.toProviderId ?? undefined,
           event,
         )
@@ -492,6 +503,12 @@ export async function runAgentTask(
       saveHealth(health);
     },
     onAttempt: (attempt) => {
+      if (attempt.outcome === 'failure') {
+        failures.set(attempt.providerId, {
+          failureKind: attempt.failureKind ?? null,
+          errorMessage: attempt.errorMessage ?? null,
+        });
+      }
       void api
         .recordAttempt({
           sessionId: options.sessionId,
@@ -512,31 +529,40 @@ export async function runAgentTask(
   });
 
   for (let iteration = 0; iteration < MAX_TOOL_ITERATIONS; iteration += 1) {
-    const result = await orchestrator.run(
-      {
-        taskId: options.sessionId,
-        goal: options.prompt,
-        messages,
-        repository: {
-          workspaceName: payload.workspace.name,
-          rootPath: payload.workspace.root,
-          branch: payload.workspace.branch,
-          fileTree: files,
-          totalFiles: files.length,
+    const result = await orchestrator
+      .run(
+        {
+          taskId: options.sessionId,
+          goal: options.prompt,
+          messages,
+          repository: {
+            workspaceName: payload.workspace.name,
+            rootPath: payload.workspace.root,
+            branch: payload.workspace.branch,
+            fileTree: files,
+            totalFiles: files.length,
+          },
+          stagedPatches,
+          modelByProvider,
+          request: { tools, maxTokens: 8_192 },
         },
-        stagedPatches,
-        modelByProvider,
-        request: { tools, maxTokens: 8_192 },
-      },
-      {
-        ...(options.signal === undefined ? {} : { signal: options.signal }),
-        onDelta: (delta) => {
-          if (delta.content && options.onDelta) {
-            options.onDelta(delta.content, streamingProviderId);
-          }
+        {
+          ...(options.signal === undefined ? {} : { signal: options.signal }),
+          onDelta: (delta) => {
+            if (delta.content && options.onDelta) {
+              options.onDelta(delta.content, streamingProviderId);
+            }
+          },
         },
-      },
-    );
+      )
+      .catch((error: unknown) => {
+        // The toast shows this message verbatim, so name each provider's reason
+        // instead of the orchestrator's `provider=kind` list.
+        if (error instanceof AllProvidersFailedError) {
+          throw new Error(describeAllFailures(error.attempts), { cause: error });
+        }
+        throw error;
+      });
 
     const provider = byId.get(result.providerId);
     const isCli = provider?.transport === 'cli';

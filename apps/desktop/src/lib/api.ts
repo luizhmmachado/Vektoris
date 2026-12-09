@@ -21,6 +21,8 @@ import type {
   CloudFetchRequest,
   CommandOutcome,
   CommandTool,
+  McpCall,
+  McpSnapshot,
   PendingCommand,
   CredentialImportOutcome,
   CredentialStatus,
@@ -380,6 +382,22 @@ export const api = {
     isTauri() ? invoke<AppPreferences>('save_app_preferences', { ...input }) : desktopOnly(),
   readProjectContext: (): Promise<ProjectContext | null> =>
     isTauri() ? invoke<ProjectContext | null>('read_project_context') : Promise.resolve(null),
+  mcpServers: (): Promise<McpSnapshot> =>
+    isTauri()
+      ? invoke<McpSnapshot>('mcp_servers')
+      : Promise.resolve({ servers: [], tools: [], projectFile: '' }),
+  addMcpServer: (input: { url: string; name?: string; token?: string }): Promise<McpSnapshot> =>
+    isTauri() ? invoke<McpSnapshot>('add_mcp_server', input) : desktopOnly(),
+  setMcpServer: (input: {
+    url: string;
+    enabled?: boolean;
+    token?: string | null;
+  }): Promise<McpSnapshot> =>
+    isTauri() ? invoke<McpSnapshot>('set_mcp_server', input) : desktopOnly(),
+  removeMcpServer: (url: string): Promise<McpSnapshot> =>
+    isTauri() ? invoke<McpSnapshot>('remove_mcp_server', { url }) : desktopOnly(),
+  callMcpTool: (input: { server: string; tool: string; arguments?: unknown }): Promise<McpCall> =>
+    isTauri() ? invoke<McpCall>('call_mcp_tool', input) : desktopOnly(),
   commandTools: (): Promise<CommandTool[]> =>
     isTauri() ? invoke<CommandTool[]>('command_tools') : Promise.resolve([]),
   executeCommand: (input: {

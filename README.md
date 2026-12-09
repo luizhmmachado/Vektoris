@@ -516,10 +516,37 @@ The suite validates the required failure cascade:
 - `test/presets.test.ts` — all 11 presets, chain resolution and adapter factory.
 - `apps/desktop/src/lib/cloud.test.ts` — end-to-end `runAgentTask`: 429 → next provider,
   workspace tool execution/persistence, CLI completion handling and user cancellation.
-- `packages/shared-protocol/test/protocol.test.ts` — patch, handoff, bridge, chat and
-  pairing schemas.
+- `packages/shared-protocol/test/protocol.test.ts` — patch, handoff, bridge, chat,
+  pairing and command-authorisation schemas.
+- `apps/desktop/src-tauri/src/consent.rs` — the command list, argument validation,
+  one-answer-per-request bookkeeping and a missing binary reported instead of panicking.
+- `apps/desktop/src-tauri/src/mcp.rs` — endpoint validation, default naming and the
+  project/device split of the MCP server files.
 - `crates/vektoris-core/src/session.rs` — SQLite session-store tests for message
   ordering, title generation, provider health and attempt records.
+
+## Running commands and MCP servers
+
+Two ways for the model to reach outside the chat, both configured in
+`Gerenciar IAs → Computador`:
+
+- **Commands.** The model may *ask* to run one entry of a closed list — `git status`,
+  `git diff --stat`, `git log --oneline -10`, `pnpm test`, `pnpm run <script>`,
+  `npx tsc --noEmit`, `cargo test`. There is no free shell: Rust builds the command
+  line from the tool id, so what the model sends never becomes shell syntax. Every
+  request waits for a person: the prompt box in the window turns into the question
+  (type `s` to authorise, anything else refuses and becomes the next prompt), and a
+  paired phone gets a card with the exact command line. The phone answers with the
+  request id only, the desktop keeps the payload, a replayed answer is refused, and
+  a request nobody answers within two minutes never runs.
+- **MCP servers.** Add any Model Context Protocol endpoint that speaks JSON-RPC 2.0
+  over HTTP (`tools/list`, `tools/call`), with an optional bearer token. Vektoris
+  calls it once before saving, then offers every tool it advertises to the model
+  under a namespaced name (`mcp_<server>__<tool>`). MCP tools only return
+  information, so they answer directly instead of waiting for an approval. New
+  servers are written to `.vektoris/mcp.json` of the open project; endpoints and
+  tokens that belong to the machine live in `mcp-device.json` next to the app data.
+  A broken server is skipped, never fatal.
 
 ## Security notes
 

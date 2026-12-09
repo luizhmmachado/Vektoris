@@ -872,6 +872,10 @@ export function App() {
       const context = await api.readProjectContext().catch(() => null);
       // Read per prompt too: the list is what this build can actually run.
       const commandTools = await api.commandTools().catch(() => []);
+      const mcpTools = await api
+        .mcpServers()
+        .then((snapshot) => snapshot.tools)
+        .catch(() => []);
       const sessionId = target.id;
       const runOnce = () =>
         runAgentTask(payload, {
@@ -880,6 +884,7 @@ export function App() {
           history,
           projectContext: projectContextBlock(context),
           commandTools,
+          mcpTools,
           rememberPreference: async (entry) => {
             const saved = await api.rememberPreferences([entry]);
             if (saved.added > 0) setProjectContext(saved);

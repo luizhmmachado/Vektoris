@@ -18,6 +18,7 @@ import type {
   CredentialStatus,
   ProjectContext,
   CommandTool,
+  McpSnapshot,
   ProviderPreset,
   ProviderUsage,
   UpdateCheck,
@@ -184,6 +185,11 @@ export function SettingsDrawer({
   const updateLabel = describeUpdate(update, checkingUpdate);
   /** The closed list Rust will actually run; null while it is being read. */
   const [commandTools, setCommandTools] = useState<CommandTool[] | null>(null);
+  /** MCP servers the user added, with the tools they answered. */
+  const [mcp, setMcp] = useState<McpSnapshot | null>(null);
+  const [mcpDraft, setMcpDraft] = useState({ url: '', token: '' });
+  const [mcpBusy, setMcpBusy] = useState(false);
+  const [mcpError, setMcpError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open || tab !== 'computer') return;
@@ -191,7 +197,35 @@ export function SettingsDrawer({
       .commandTools()
       .then(setCommandTools)
       .catch(() => setCommandTools([]));
+    void api
+      .mcpServers()
+      .then(setMcp)
+      .catch(() => setMcp(null));
   }, [open, tab]);
+
+  /** Every MCP change answers with the whole list, so the UI never drifts. */
+  const runMcpAction = (action: () => Promise<McpSnapshot>) => {
+    setMcpBusy(true);
+    setMcpError(null);
+    return action()
+      .then((snapshot) => {
+        setMcp(snapshot);
+        return snapshot;
+      })
+      .catch((error: unknown) => {
+        setMcpError(error instanceof Error ? error.message : String(error));
+        throw error;
+      })
+      .finally(() => setMcpBusy(false));
+  };
+
+  const addMcpServer = () => {
+    const url = mcpDraft.url.trim();
+    if (!url) return;
+    void runMcpAction(() => api.addMcpServer({ url, token: mcpDraft.token.trim() || undefined }))
+      .then(() => setMcpDraft({ url: '', token: '' }))
+      .catch(() => undefined);
+  };
 
   const refreshUpdate = async () => {
     setCheckingUpdate(true);
@@ -551,6 +585,104 @@ export function SettingsDrawer({
                   ) : null}
                 </div>
               </div>
+            </div>
+            <div className="runtime-card project-permission-card">
+              <div>
+                <strong>Servidores MCP</strong>
+                <span className="mono chain-meta">
+                  ferramentas que a IA usa sem pedir permissão
+                </span>
+                <span className="drawer-copy">
+                  Um servidor MCP é um endereço que oferece ferramentas de consulta (buscar
+                  documentação, ler uma issue, procurar na web). Ao contrário dos comandos acima,
+                  elas só devolvem informação, então respondem direto.
+                </span>
+              </div>
+            </div>
+            {(mcp?.servers ?? []).length ? (
+              <div className="runtime-card">
+                <div className="computer-commands mono">
+                  {(mcp?.servers ?? []).map((server) => {
+                    const count = (mcp?.tools ?? []).filter(
+                      (tool) => tool.serverId === server.id,
+                    ).length;
+                    return (
+                      <span key={server.url}>
+                        <strong>
+                          {server.enabled ? '●' : '○'} {server.name}
+                        </strong>
+                        <span className="chain-meta">
+                          {server.url} · {count} ferramenta{count === 1 ? '' : 's'}
+                        </span>
+                        <span className="pairing-actions">
+                          <button
+                            type="button"
+                            className="mini-button"
+                            disabled={mcpBusy}
+                            onClick={() => {
+                              void runMcpAction(() =>
+                                api.setMcpServer({ url: server.url, enabled: !server.enabled }),
+                              ).catch(() => undefined);
+                            }}
+                          >
+                            {server.enabled ? 'Desligar' : 'Ligar'}
+                          </button>
+                          <button
+                            type="button"
+                            className="mini-button is-danger"
+                            disabled={mcpBusy}
+                            onClick={() => {
+                              void runMcpAction(() => api.removeMcpServer(server.url)).catch(
+                                () => undefined,
+                              );
+                            }}
+                          >
+                            Remover
+                          </button>
+                        </span>
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+            <div className="runtime-card">
+              <div className="mcp-form">
+                <span className="mono eyebrow">ADICIONAR SERVIDOR</span>
+                <input
+                  className="mono"
+                  placeholder="https://mcp.exemplo.com/mcp"
+                  value={mcpDraft.url}
+                  onChange={(event) =>
+                    setMcpDraft((draft) => ({ ...draft, url: event.target.value }))
+                  }
+                />
+                <input
+                  className="mono"
+                  placeholder="token (opcional)"
+                  value={mcpDraft.token}
+                  onChange={(event) =>
+                    setMcpDraft((draft) => ({ ...draft, token: event.target.value }))
+                  }
+                />
+                <span className="drawer-copy">
+                  O Vektoris testa o endereço antes de salvar. Servidores novos ficam em
+                  <span className="mono"> .vektoris/mcp.json</span> do projeto aberto.
+                </span>
+                {mcpError ? (
+                  <p className="mono chain-meta" role="alert">
+                    {mcpError}
+                  </p>
+                ) : null}
+              </div>
+              <button
+                type="button"
+                className="mini-button"
+                disabled={mcpBusy || !mcpDraft.url.trim()}
+                onClick={addMcpServer}
+              >
+                {mcpBusy ? 'Conversando…' : 'Adicionar e testar'}
+              </button>
             </div>
             <div className="runtime-note">
               <span className="mono eyebrow">COMO O PEDIDO CHEGA</span>

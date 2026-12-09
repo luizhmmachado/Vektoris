@@ -1316,6 +1316,114 @@ pub fn resolve_pending_command(
     Ok(Some(oldest.description.clone()))
 }
 
+/// The MCP servers this project and this machine have, plus their tools.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn mcp_servers(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let root = state.lock_workspace()?.root.clone();
+    let data_dir = state.inner.data_dir.clone();
+    let stored = crate::mcp::load(&crate::context::context_dir(&root), &data_dir);
+    let tools = crate::mcp::all_tools(&stored).await;
+    Ok(serde_json::json!({
+        "servers": stored,
+        "tools": tools,
+        "projectFile": crate::mcp::project_path(&crate::context::context_dir(&root)).to_string_lossy(),
+    }))
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn add_mcp_server(
+    state: State<'_, AppState>,
+    url: String,
+    name: Option<String>,
+    token: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let root = state.lock_workspace()?.root.clone();
+    let data_dir = state.inner.data_dir.clone();
+    let entry = crate::mcp::normalize(crate::mcp::McpServer {
+        id: String::new(),
+        name: name.unwrap_or_default(),
+        url,
+        token,
+        enabled: true,
+    })?;
+    let known = crate::mcp::load(&crate::context::context_dir(&root), &data_dir);
+    if known.iter().any(|server| server.url == entry.url) {
+        return Err("esse servidor MCP já foi adicionado".to_string());
+    }
+    // Reaches the server once before saving it, so a typo fails here and not
+    // in the middle of a conversation.
+    if let Err(error) = crate::mcp::list_tools(&entry).await {
+        return Err(format!("não foi possível falar com o servidor: {error}"));
+    }
+    crate::mcp::save(&crate::context::context_dir(&root), &data_dir, &entry)?;
+    mcp_servers(state).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn set_mcp_server(
+    state: State<'_, AppState>,
+    url: String,
+    enabled: Option<bool>,
+    token: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let root = state.lock_workspace()?.root.clone();
+    let data_dir = state.inner.data_dir.clone();
+    let mut stored = crate::mcp::load(&crate::context::context_dir(&root), &data_dir);
+    let Some(entry) = stored.iter_mut().find(|server| server.url == url) else {
+        return Err("servidor MCP não encontrado".to_string());
+    };
+    if let Some(enabled) = enabled {
+        entry.enabled = enabled;
+    }
+    if token.is_some() {
+        entry.token = token.filter(|value| !value.trim().is_empty());
+    }
+    let updated = entry.clone();
+    crate::mcp::save(&crate::context::context_dir(&root), &data_dir, &updated)?;
+    mcp_servers(state).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn remove_mcp_server(
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<serde_json::Value, String> {
+    let root = state.lock_workspace()?.root.clone();
+    let data_dir = state.inner.data_dir.clone();
+    crate::mcp::remove(&crate::context::context_dir(&root), &data_dir, &url)?;
+    mcp_servers(state).await
+}
+
+/// One call, from whoever asks: the window (the AI's tool loop) or a phone.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn call_mcp_tool(
+    state: State<'_, AppState>,
+    server: String,
+    tool: String,
+    arguments: Option<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    let root = state.lock_workspace()?.root.clone();
+    let data_dir = state.inner.data_dir.clone();
+    let stored = crate::mcp::load(&crate::context::context_dir(&root), &data_dir);
+    // `server` accepts the id or the name, because both are what a user sees.
+    let Some(entry) = stored
+        .iter()
+        .find(|item| item.id == server || item.name == server)
+    else {
+        return Err(format!("servidor MCP desconhecido: {server}"));
+    };
+    if !entry.enabled {
+        return Err(format!("o servidor MCP {} está desligado", entry.name));
+    }
+    let call = crate::mcp::call_tool(
+        entry,
+        &tool,
+        arguments.unwrap_or_else(|| serde_json::json!({})),
+    )
+    .await;
+    serde_json::to_value(call).map_err(|error| error.to_string())
+}
+
 #[tauri::command(rename_all = "camelCase")]
 pub fn read_project_context(
     state: State<'_, AppState>,

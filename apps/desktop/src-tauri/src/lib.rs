@@ -5,6 +5,7 @@ mod commands;
 mod consent;
 mod context;
 mod diagnostics;
+mod mcp;
 mod providers;
 mod runtime_status;
 mod state;
@@ -130,6 +131,11 @@ pub fn run() {
             commands::command_tools,
             commands::execute_command,
             commands::resolve_pending_command,
+            commands::mcp_servers,
+            commands::add_mcp_server,
+            commands::set_mcp_server,
+            commands::remove_mcp_server,
+            commands::call_mcp_tool,
             commands::save_project_context,
             commands::remember_preferences,
             commands::save_bridge_preferences,

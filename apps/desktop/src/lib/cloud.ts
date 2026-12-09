@@ -22,6 +22,7 @@ import type {
   BootstrapPayload,
   ChatMessage as StoredChatMessage,
   CommandTool,
+  McpTool,
   ProviderHealthRecord,
   ProviderPreset,
 } from './types';
@@ -53,6 +54,24 @@ const tools: CompletionTool[] = [
     },
   },
 ];
+
+/**
+ * MCP tool names are namespaced so two servers can both offer `search`: the
+ * part before `__` is the server, the rest is the tool as the server named it.
+ */
+export function mcpToolName(tool: McpTool): string {
+  const prefix = tool.serverName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .slice(0, 24);
+  const name = tool.name.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 48);
+  return `mcp_${prefix}__${name}`;
+}
+
+/** Resolves a name back to the server and the tool it belongs to. */
+export function findMcpTool(tools: McpTool[], name: string): McpTool | null {
+  return tools.find((tool) => mcpToolName(tool) === name) ?? null;
+}
 
 const MAX_LISTED_FILES = 200;
 const MAX_TOOL_ITERATIONS = 6;
@@ -342,6 +361,11 @@ export interface AgentRunOptions {
    * Empty means the agent gets no `run_command` tool at all.
    */
   commandTools?: CommandTool[];
+  /**
+   * Tools from the MCP servers the user added. They are read-only by nature,
+   * so they run straight away, unlike `run_command`.
+   */
+  mcpTools?: McpTool[];
   /** `context.md` and `memory.md` rendered by `projectContextBlock`. */
   projectContext?: string;
   /** Adds one entry to the memory file when the user states a new rule. */
@@ -553,6 +577,14 @@ async function executeAgentTask(
         ...(options.commandTools?.length
           ? [
               'You may ask to run one command at a time with run_command. The user is asked first and the request fails when it is refused or nobody answers: never ask again in the same turn, and keep working from the files alone.',
+              ...(options.mcpTools?.length
+                ? [
+                    'You also have tools from MCP servers the user added; call them by their mcp_ name and they answer right away:',
+                    options.mcpTools
+                      .map((tool) => `- ${mcpToolName(tool)}: ${tool.description || tool.name}`)
+                      .join('\n'),
+                  ]
+                : []),
               `Available commands:\n${options.commandTools
                 .filter((tool) => tool.id !== 'run_command')
                 .map((tool) => `- ${tool.id}: ${tool.description}`)
@@ -672,6 +704,16 @@ async function executeAgentTask(
         },
       ]
     : tools;
+  // MCP servers are plain JSON-RPC: the name reaches the server as a string,
+  // never through a shell.
+  const offeredTools = [
+    ...requestTools,
+    ...(options.mcpTools ?? []).map((tool) => ({
+      name: mcpToolName(tool),
+      description: `${tool.description || tool.name} (servidor MCP ${tool.serverName})`,
+      parameters: (tool.schema ?? { type: 'object' }) as Record<string, unknown>,
+    })),
+  ];
 
   for (let iteration = 0; iteration < MAX_TOOL_ITERATIONS; iteration += 1) {
     const result = await orchestrator
@@ -689,7 +731,7 @@ async function executeAgentTask(
           },
           stagedPatches,
           modelByProvider,
-          request: { tools: requestTools, maxTokens: 8_192 },
+          request: { tools: offeredTools, maxTokens: 8_192 },
         },
         {
           ...(options.signal === undefined ? {} : { signal: options.signal }),
@@ -798,6 +840,14 @@ async function executeAgentTask(
             stagedPatchIds: staged.map((patch) => patch.id),
             status: 'pending_review',
           });
+        } else if (options.mcpTools?.length && findMcpTool(options.mcpTools, call.name)) {
+          const serverTool = findMcpTool(options.mcpTools, call.name)!;
+          const callResult = await api.callMcpTool({
+            server: serverTool.serverId,
+            tool: serverTool.name,
+            arguments: args,
+          });
+          output = callResult.output;
         } else if (call.name === 'run_command') {
           // The window asks the user (or a paired phone answers) before this
           // returns, so the AI only ever sees text that was authorised.

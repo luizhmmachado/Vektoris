@@ -348,6 +348,37 @@ export interface UpdateCheck {
   publishedAt?: string | null;
 }
 
+/** A Model Context Protocol server the user added. */
+export interface McpServerEntry {
+  id: string;
+  name: string;
+  url: string;
+  token?: string | null;
+  enabled: boolean;
+}
+
+export interface McpTool {
+  serverId: string;
+  serverName: string;
+  name: string;
+  description: string;
+  schema: unknown;
+}
+
+export interface McpSnapshot {
+  servers: McpServerEntry[];
+  tools: McpTool[];
+  /** `.vektoris/mcp.json` of the open project, for the user to open or edit. */
+  projectFile: string;
+}
+
+export interface McpCall {
+  serverName: string;
+  tool: string;
+  output: string;
+  isError: boolean;
+}
+
 /** A tool the AI may ask to run on this computer, one command each. */
 export interface CommandTool {
   id: string;

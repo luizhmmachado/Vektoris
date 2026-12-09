@@ -251,6 +251,113 @@ pub fn decide_patch(
     Ok(patch)
 }
 
+/// Takes back a patch the user already applied, restoring the file it wrote.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitCoAuthor {
+    pub name: String,
+    pub email: String,
+}
+
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn undo_patch(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    patch_id: String,
+) -> Result<ApplyOutcome, String> {
+    let root = state.lock_workspace()?.root.clone();
+    let outcome = {
+        let mut patches = state.lock_patches()?;
+        patches
+            .undo_patch(&patch_id, &root)
+            .map_err(|error| error.to_string())?
+    };
+
+    let task_id = state.lock_workspace()?.task.id.clone();
+    push_timeline(
+        &state,
+        TimelineEntry::new(
+            &task_id,
+            "patch",
+            format!("Undid the change on {}", outcome.file_path),
+        )
+        .with_metadata(serde_json::json!({ "patchId": outcome.patch_id })),
+    );
+    if let Some(patch) = state.lock_patches()?.get(&patch_id).cloned() {
+        publish_patch_record(&app, &state, &patch);
+    }
+    emit_status(&app, &state);
+    Ok(outcome)
+}
+
+/// Commits the files of the reviewed diff, optionally on a new branch.
+#[tauri::command(rename_all = "camelCase")]
+pub fn commit_changes(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    subject: String,
+    body: Option<String>,
+    files: Vec<String>,
+    co_authors: Vec<CommitCoAuthor>,
+    new_branch: Option<String>,
+    push: bool,
+) -> Result<vektoris_core::CommitOutcome, String> {
+    if state.task_running() {
+        return Err("A IA ainda está trabalhando neste projeto. Espere a execução terminar antes de commitar."
+            .to_string());
+    }
+    let root = state.lock_workspace()?.root.clone();
+    if root.as_os_str().is_empty() {
+        return Err("Abra um projeto antes de commitar.".to_string());
+    }
+    let preferences = state.preferences();
+    let co_authors = if preferences.commit_co_authors {
+        co_authors
+            .iter()
+            .map(|author| vektoris_core::CoAuthor::new(&author.name, &author.email))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let request = vektoris_core::CommitRequest {
+        subject,
+        body,
+        files,
+        co_authors,
+        branch: new_branch,
+        push,
+    };
+    let outcome = vektoris_core::commit(&root, &request).map_err(|error| error.to_string())?;
+
+    let task_id = state.lock_workspace()?.task.id.clone();
+    push_timeline(
+        &state,
+        TimelineEntry::new(
+            &task_id,
+            "commit",
+            format!(
+                "Committed {} file(s) as {}{}",
+                outcome.files.len(),
+                outcome.commit,
+                if outcome.pushed { " and pushed" } else { "" }
+            ),
+        )
+        .with_metadata(serde_json::json!({
+            "commit": outcome.commit.clone(),
+            "branch": outcome.branch.clone(),
+            "files": outcome.files.clone()
+        })),
+    );
+    // The branch or the working tree may have changed under the window; the
+    // frontend re-reads the bootstrap when it hears about it.
+    if let Ok(next) = state.open_workspace(&root.to_string_lossy()) {
+        emit_status(&app, &state);
+        let _ = app.emit("vektoris://bootstrap-updated", &next);
+    }
+    Ok(outcome)
+}
+
 #[tauri::command(rename_all = "camelCase")]
 pub fn apply_patch(
     app: AppHandle,

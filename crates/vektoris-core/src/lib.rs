@@ -6,6 +6,7 @@
 pub mod chain;
 pub mod cli;
 pub mod cli_status;
+pub mod commit;
 pub mod credentials;
 pub mod demo;
 pub mod diff;
@@ -17,6 +18,7 @@ pub mod usage;
 pub mod worktree;
 
 pub use chain::{ChainConfig, ChainEntry};
+pub use commit::{branch_slug, commit, current_branch, valid_branch, CoAuthor, CommitOutcome, CommitRequest};
 pub use cli_status::{
     cli_status_spec, inspect_cli_connection, inspect_cli_connections, invalidate_cli_connection,
     invalidate_cli_connections, parse_status_output, probe_cli_connection, CliConnection,

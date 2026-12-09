@@ -287,6 +287,29 @@ export interface ProjectContext {
   memoryEntries: string[];
 }
 
+export interface CommitCoAuthor {
+  name: string;
+  email: string;
+}
+
+export interface CommitRequest {
+  subject: string;
+  body?: string;
+  files: string[];
+  coAuthors: CommitCoAuthor[];
+  newBranch?: string;
+  push: boolean;
+}
+
+export interface CommitOutcome {
+  commit: string;
+  branch: string;
+  subject: string;
+  files: string[];
+  pushed: boolean;
+  pushError?: string;
+}
+
 export interface AppPreferences {
   learnPreferences: boolean;
   commitCoAuthors: boolean;

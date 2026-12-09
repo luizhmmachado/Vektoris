@@ -19,6 +19,9 @@ pub enum CoreError {
     #[error("patch {patch_id} has no approved hunks")]
     NoApprovedHunks { patch_id: String },
 
+    #[error("patch {patch_id} cannot be undone: {reason}")]
+    PatchNotUndoable { patch_id: String, reason: String },
+
     #[error("unknown patch {patch_id}")]
     UnknownPatch { patch_id: String },
 

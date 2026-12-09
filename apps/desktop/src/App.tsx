@@ -3,6 +3,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { AgentTelemetry } from './components/AgentTelemetry';
 import { ChatPanel } from './components/ChatPanel';
 import { CommandBar } from './components/CommandBar';
+import { CommitDialog } from './components/CommitDialog';
 import { DiffReview } from './components/DiffReview';
 import { Inspector } from './components/Inspector';
 import { Masthead } from './components/Masthead';
@@ -40,11 +41,13 @@ import { runAgentTask } from './lib/cloud';
 import { projectContextBlock } from './lib/context';
 import { notifyAssistantComplete } from './lib/notifications';
 import type {
+  AppPreferences,
   BootstrapPayload,
   BridgeStatus,
   ChatSessionDetail,
   ChatSessionSummary,
   CliConnection,
+  CommitOutcome,
   HunkDecision,
   ProjectContext,
   ProviderUsage,
@@ -84,6 +87,11 @@ export function App() {
   const [payload, setPayload] = useState<BootstrapPayload | null>(null);
   const [, setProjectContext] = useState<ProjectContext | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [commitOpen, setCommitOpen] = useState(false);
+  const [preferences, setPreferences] = useState<AppPreferences>({
+    learnPreferences: true,
+    commitCoAuthors: true,
+  });
   const [viewMode, setViewMode] = useState<'split' | 'unified'>('split');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('providers');
@@ -145,6 +153,10 @@ export function App() {
       setCliConnections(next.cliConnections ?? []);
       setUsage(next.usage ?? []);
       // The briefing belongs to the workspace, so it is re-read on every switch.
+      void api
+        .appPreferences()
+        .then((prefs) => setPreferences(prefs))
+        .catch(() => undefined);
       void api
         .readProjectContext()
         .then((context) => setProjectContext(context))
@@ -601,6 +613,33 @@ export function App() {
   };
 
   // The chain is saved on every edit, so the new order applies to the very next prompt.
+  // The applied patches of this session decide what a commit can include.
+  const appliedPatches = useMemo(() => patches.filter((item) => item.appliedAt), [patches]);
+
+  const handleUndo = () => {
+    if (!patch) return;
+    const undoneId = patch.id;
+    void runAction(async () => {
+      await api.undoPatch(undoneId);
+      setSelectedId(undoneId);
+      setToast({
+        kind: 'info',
+        message: `${patch.filePath} voltou para como estava antes do patch`,
+      });
+    });
+  };
+
+  const handleCommitted = (outcome: CommitOutcome) => {
+    setCommitOpen(false);
+    setToast({
+      kind: outcome.pushError ? 'info' : 'success',
+      message: outcome.pushError
+        ? `Commit ${outcome.commit} criado, mas o envio falhou: ${outcome.pushError}`
+        : `Commit ${outcome.commit} em ${outcome.branch}${outcome.pushed ? ' (enviado)' : ''}`,
+    });
+    void refresh();
+  };
+
   const handleSaveChain = useCallback((next: Parameters<typeof api.saveChain>[0]) => {
     setPayload((current) => (current ? { ...current, chain: next } : current));
     void api.saveChain(next).then(
@@ -949,6 +988,8 @@ export function App() {
               onHunkDecision={handleHunkDecision}
               onPatchDecision={handlePatchDecision}
               onApply={handleApply}
+              onUndo={handleUndo}
+              onCommit={() => setCommitOpen(true)}
               onRequestEdit={() => {
                 if (patch) {
                   setCommand(`Ajuste em ${patch.filePath}: `);
@@ -1092,6 +1133,20 @@ export function App() {
         </div>
       ) : null}
 
+      {commitOpen ? (
+        <CommitDialog
+          candidates={appliedPatches.map((item) => ({
+            filePath: item.filePath,
+            agentLabel: [item.providerId, item.generatedByModel]
+              .filter((value) => Boolean(value))
+              .join(' · '),
+          }))}
+          branch={payload?.workspace.branch ?? 'HEAD'}
+          preferences={preferences}
+          onClose={() => setCommitOpen(false)}
+          onCommitted={handleCommitted}
+        />
+      ) : null}
       {toast ? <div className={`toast toast-${toast.kind} mono`}>{toast.message}</div> : null}
     </div>
   );

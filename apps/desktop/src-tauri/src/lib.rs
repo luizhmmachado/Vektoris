@@ -106,6 +106,8 @@ pub fn run() {
             commands::bridge_pairing,
             commands::bridge_preferences,
             commands::app_preferences,
+            commands::undo_patch,
+            commands::commit_changes,
             commands::save_app_preferences,
             commands::read_project_context,
             commands::save_project_context,

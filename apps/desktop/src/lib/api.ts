@@ -14,6 +14,8 @@ import type {
   ChatRole,
   ChatSessionDetail,
   ChatSessionSummary,
+  CommitOutcome,
+  CommitRequest,
   CliConnection,
   CloudFetchEvent,
   CloudFetchRequest,
@@ -331,6 +333,10 @@ export const api = {
     isTauri()
       ? invoke<{ allowAnyProject: boolean }>('save_bridge_preferences', { allowAnyProject })
       : desktopOnly(),
+  undoPatch: (patchId: string): Promise<ApplyOutcome> =>
+    isTauri() ? invoke<ApplyOutcome>('undo_patch', { patchId }) : desktopOnly(),
+  commitChanges: (request: CommitRequest): Promise<CommitOutcome> =>
+    isTauri() ? invoke<CommitOutcome>('commit_changes', { ...request }) : desktopOnly(),
   appPreferences: (): Promise<AppPreferences> =>
     isTauri()
       ? invoke<AppPreferences>('app_preferences')

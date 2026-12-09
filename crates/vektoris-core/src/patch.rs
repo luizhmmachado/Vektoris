@@ -99,9 +99,24 @@ pub struct ApplyOutcome {
     pub applied_at: String,
 }
 
+/// What the workspace looked like before a patch was written, so the user can
+/// take a change back without opening a terminal.
+#[derive(Debug, Clone)]
+struct UndoRecord {
+    patch_id: String,
+    file_path: String,
+    /// `None` when the patch created the file.
+    before: Option<String>,
+    /// What the patch wrote; an undo refuses to clobber a later edit.
+    after: Option<String>,
+}
+
 #[derive(Debug, Default)]
 pub struct PatchStore {
     patches: Vec<PatchRecord>,
+    /// Deliberately not serialized: a snapshot is only useful while the store
+    /// that produced it is alive, which is exactly one app session.
+    undo: Vec<UndoRecord>,
     next_id: u64,
 }
 
@@ -334,7 +349,8 @@ impl PatchStore {
         }
 
         let target = safe_join(workspace_root, &patch.file_path)?;
-        let existing = if target.exists() {
+        let existed_before = target.exists();
+        let existing = if existed_before {
             fs::read_to_string(&target)?
         } else {
             String::new()
@@ -354,9 +370,10 @@ impl PatchStore {
         };
 
         if patch.change_type == ChangeType::Deleted {
-            if target.exists() {
+            if existed_before {
                 apply_hunks_selected(&existing, &patch.hunks, already_applied)?;
                 fs::remove_file(&target)?;
+                self.remember_undo(patch_id, &patch.file_path, Some(existing), None);
                 return mark_applied(self, selected_ids.len());
             }
             // The file is gone already: the deletion this patch asks for happened.
@@ -377,6 +394,12 @@ impl PatchStore {
             fs::create_dir_all(parent)?;
         }
         atomic_write(&target, updated.as_bytes())?;
+        self.remember_undo(
+            patch_id,
+            &patch.file_path,
+            existed_before.then(|| existing.clone()),
+            Some(updated.clone()),
+        );
 
         let applied_at = now_rfc3339();
         let patch_mut = self.get_mut(patch_id).expect("patch exists");
@@ -388,6 +411,92 @@ impl PatchStore {
             applied_hunks: selected_ids.len(),
             bytes_written: updated.len(),
             applied_at,
+        })
+    }
+
+    /// Keeps the pre-image of the file a patch is about to overwrite.
+    fn remember_undo(
+        &mut self,
+        patch_id: &str,
+        file_path: &str,
+        before: Option<String>,
+        after: Option<String>,
+    ) {
+        self.undo.retain(|record| record.patch_id != patch_id);
+        self.undo.push(UndoRecord {
+            patch_id: patch_id.to_string(),
+            file_path: file_path.to_string(),
+            before,
+            after,
+        });
+    }
+
+    /// Restores the file the way it was before this patch, and only when the
+    /// file still holds exactly what the patch wrote.
+    pub fn undo_patch(
+        &mut self,
+        patch_id: &str,
+        workspace_root: &Path,
+    ) -> CoreResult<ApplyOutcome> {
+        let patch = self.require(patch_id)?.clone();
+        if patch.applied_at.is_none() {
+            return Err(CoreError::PatchNotUndoable {
+                patch_id: patch_id.to_string(),
+                reason: "esse patch nunca foi aplicado".to_string(),
+            });
+        }
+        let record = self
+            .undo
+            .iter()
+            .find(|record| record.patch_id == patch_id)
+            .cloned()
+            .ok_or_else(|| CoreError::PatchNotUndoable {
+                patch_id: patch_id.to_string(),
+                reason: "o snapshot desta alteração não está mais disponível; reinicie o app"
+                    .to_string(),
+            })?;
+
+        let target = safe_join(workspace_root, &record.file_path)?;
+        let current = if target.exists() {
+            Some(fs::read_to_string(&target)?)
+        } else {
+            None
+        };
+        if current != record.after {
+            return Err(CoreError::PatchNotUndoable {
+                patch_id: patch_id.to_string(),
+                reason: format!(
+                    "{} mudou depois do patch; revise o diff antes de desfazer",
+                    record.file_path
+                ),
+            });
+        }
+
+        let restored_len = record.before.as_ref().map(String::len).unwrap_or(0);
+        match record.before.as_ref() {
+            Some(before) => {
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                atomic_write(&target, before.as_bytes())?;
+            }
+            None => {
+                if target.exists() {
+                    fs::remove_file(&target)?;
+                }
+            }
+        }
+
+        self.undo.retain(|record| record.patch_id != patch_id);
+        let patch_mut = self.get_mut(patch_id).expect("patch exists");
+        patch_mut.applied_at = None;
+        let hunks = patch_mut.hunk_decisions.len();
+        Ok(ApplyOutcome {
+            patch_id: patch_id.to_string(),
+            file_path: patch.file_path,
+            applied_hunks: hunks,
+            bytes_written: restored_len,
+            applied_at: now_rfc3339(),
         })
     }
 
@@ -514,6 +623,59 @@ mod tests {
             fs::read_to_string(dir.path().join("file.txt")).expect("read"),
             "one\nTWO\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\nELEVEN\ntwelve\n"
         );
+    }
+
+    #[test]
+    fn undo_restores_the_previous_content() {
+        let mut store = PatchStore::new();
+        let ids = store
+            .stage_unified_diff(DIFF, "m", None, None)
+            .expect("stage");
+        let patch_id = ids[0].clone();
+        store
+            .decide_patch(&patch_id, PatchStatus::Approved, None)
+            .expect("approve");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("file.txt");
+        fs::write(&file, original()).expect("write");
+        store.apply_patch(&patch_id, dir.path()).expect("apply");
+        assert_ne!(fs::read_to_string(&file).expect("read"), original());
+
+        store.undo_patch(&patch_id, dir.path()).expect("undo");
+        assert_eq!(fs::read_to_string(&file).expect("read"), original());
+        assert!(store.get(&patch_id).expect("patch").applied_at.is_none());
+
+        // With the pre-image back, the same patch applies again.
+        store.apply_patch(&patch_id, dir.path()).expect("reapply");
+        assert!(store.get(&patch_id).expect("patch").applied_at.is_some());
+    }
+
+    #[test]
+    fn undo_removes_a_created_file_and_refuses_to_clobber_later_edits() {
+        let mut store = PatchStore::new();
+        let diff = "--- /dev/null\n+++ b/novo.txt\n@@ -0,0 +1,2 @@\n+um\n+dois\n";
+        let ids = store
+            .stage_unified_diff(diff, "m", None, None)
+            .expect("stage");
+        let patch_id = ids[0].clone();
+        store
+            .decide_patch(&patch_id, PatchStatus::Approved, None)
+            .expect("approve");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("novo.txt");
+        store.apply_patch(&patch_id, dir.path()).expect("apply");
+        assert!(file.exists());
+
+        // Someone edited the file after the patch: the undo has to stop.
+        fs::write(&file, "um\nmeu ajuste depois\n").expect("edit");
+        let refused = store.undo_patch(&patch_id, dir.path()).expect_err("refuse");
+        assert!(refused.to_string().contains("mudou depois do patch"));
+
+        fs::write(&file, "um\ndois\n").expect("restore");
+        store.undo_patch(&patch_id, dir.path()).expect("undo");
+        assert!(!file.exists());
     }
 
     #[test]

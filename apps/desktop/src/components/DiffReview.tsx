@@ -12,6 +12,8 @@ interface DiffReviewProps {
   onHunkDecision: (hunkId: string, decision: HunkDecision) => void;
   onPatchDecision: (decision: Decision) => void;
   onApply: () => void;
+  onUndo: () => void;
+  onCommit: () => void;
   onRequestEdit: () => void;
   onNavigate: (direction: 1 | -1) => void;
 }
@@ -208,6 +210,8 @@ export function DiffReview({
   onHunkDecision,
   onPatchDecision,
   onApply,
+  onUndo,
+  onCommit,
   onRequestEdit,
   onNavigate,
 }: DiffReviewProps) {
@@ -246,6 +250,11 @@ export function DiffReview({
           >
             Pedir ajuste
           </button>
+          {patch?.appliedAt ? (
+            <button type="button" className="action-button" disabled={busy} onClick={onUndo}>
+              Desfazer
+            </button>
+          ) : null}
           <button
             type="button"
             className="action-button action-primary"
@@ -254,6 +263,9 @@ export function DiffReview({
           >
             {patch?.appliedAt ? 'Aplicado' : 'Aprovar e aplicar'}
             <kbd className="kbd-on-primary">⌘↵</kbd>
+          </button>
+          <button type="button" className="action-button" disabled={busy} onClick={onCommit}>
+            Commit
           </button>
         </div>
       </div>

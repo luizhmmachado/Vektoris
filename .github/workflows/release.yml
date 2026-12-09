@@ -242,7 +242,11 @@ jobs:
             --target "$GITHUB_SHA" \
             --title "Vektoris $RELEASE_TAG" \
             $PREVIEW \
-            --generate-notes || gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA"
+            --generate-notes \
+            # Deleting and re-pushing a tag turns its release into a draft, and a
+            # draft stays invisible to everyone; the fallback publishes it again.
+            || gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" --draft=false $PREVIEW
       - name: Flatten release assets
         run: |
           # update-body.json is the very file the manifest signature proves; it

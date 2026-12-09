@@ -21,8 +21,8 @@ const SIGNER = path.join('scripts', 'minisign.mjs');
 // Which release asset each platform installs. macOS is absent until the
 // project owns an Apple certificate; entries without a bundle are skipped.
 const TARGETS = [
-  { platform: 'windows-x86_64', dir: 'nsis', pattern: /[-_]setup\.exe$/ },
-  { platform: 'linux-x86_64', dir: 'appimage', pattern: /\.AppImage$/ },
+  { platform: 'windows-x86_64', pattern: /[-_]setup\.exe$/ },
+  { platform: 'linux-x86_64', pattern: /\.AppImage$/ },
 ];
 
 function requireEnv(name) {
@@ -34,18 +34,30 @@ function requireEnv(name) {
   return value;
 }
 
-async function findAsset(target) {
-  const dir = path.join(BUNDLE_DIR, target.dir);
-  let names = [];
+/// Every file under the bundle directory, at any depth: uploaded artifacts
+/// come back flattened, so the `nsis/` and `appimage/` folders are not
+/// something this script can rely on.
+async function walk(dir) {
+  let entries = [];
   try {
-    names = await readdir(dir);
+    entries = await readdir(dir, { withFileTypes: true });
   } catch {
-    return null;
+    return [];
   }
-  const name = names.filter((entry) => target.pattern.test(entry)).sort()[0];
-  if (!name) return null;
-  const signature = (await readFile(path.join(dir, `${name}.sig`), 'utf8')).trim();
-  return { name, signature };
+  const found = [];
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) found.push(...(await walk(full)));
+    else found.push(full);
+  }
+  return found;
+}
+
+async function findAsset(target, files) {
+  const file = files.filter((entry) => target.pattern.test(path.basename(entry))).sort()[0];
+  if (!file) return null;
+  const signature = (await readFile(`${file}.sig`, 'utf8')).trim();
+  return { name: path.basename(file), signature };
 }
 
 async function main() {
@@ -56,9 +68,10 @@ async function main() {
   const pubDate = process.env.PUB_DATE || new Date().toISOString();
   const notes = process.env.NOTES ?? '';
 
+  const files = await walk(BUNDLE_DIR);
   const platforms = {};
   for (const target of TARGETS) {
-    const asset = await findAsset(target);
+    const asset = await findAsset(target, files);
     if (!asset) {
       console.warn(`sign-updater: no ${target.platform} bundle, skipping`);
       continue;

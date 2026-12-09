@@ -117,12 +117,19 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ vars.VEKTORIS_UPDATER_ENABLED == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ vars.VEKTORIS_UPDATER_ENABLED == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
-          # The bundles can only accept an update whose public key they know,
-          # and it is derived from the secret so the two can never disagree.
-          VEKTORIS_UPDATER_PUBKEY: ${{ vars.VEKTORIS_UPDATER_ENABLED == 'true' && secrets.VEKTORIS_UPDATER_KEY || '' }}
+          UPDATER_KEY: ${{ vars.VEKTORIS_UPDATER_ENABLED == 'true' && secrets.VEKTORIS_UPDATER_KEY || '' }}
         run: |
-          export VEKTORIS_UPDATER_PUBKEY=$(node scripts/minisign.mjs --pubkey)
-          pnpm --filter @vektoris/desktop exec tauri build --bundles deb,appimage
+          # A build without a key must not ask Tauri to sign: it would fail with
+          # an empty key, and the packages are still perfectly installable.
+          if [ -n "$UPDATER_KEY" ]; then
+            # The public key is derived from the signing key, so the two can
+            # never disagree; Rust embeds it in the plugin at compile time.
+            export VEKTORIS_UPDATER_PUBKEY=$(node scripts/minisign.mjs --pubkey)
+            pnpm --filter @vektoris/desktop exec tauri build --bundles deb,appimage
+          else
+            pnpm --filter @vektoris/desktop exec tauri build --bundles deb,appimage \
+              --config '{"bundle":{"createUpdaterArtifacts":false}}'
+          fi
       # The manifest is signed from the bundles themselves, so they are
       # uploaded as they come out of the build, signatures included.
       - uses: actions/upload-artifact@v4
@@ -155,15 +162,19 @@ jobs:
       - name: Export the companion web site
         run: pnpm --filter @vektoris/mobile exec expo export --platform web --output-dir dist-web
       - name: Build Windows installers
+        shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ vars.VEKTORIS_UPDATER_ENABLED == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ vars.VEKTORIS_UPDATER_ENABLED == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
-          # The bundles can only accept an update whose public key they know,
-          # and it is derived from the secret so the two can never disagree.
-          VEKTORIS_UPDATER_PUBKEY: ${{ vars.VEKTORIS_UPDATER_ENABLED == 'true' && secrets.VEKTORIS_UPDATER_KEY || '' }}
+          UPDATER_KEY: ${{ vars.VEKTORIS_UPDATER_ENABLED == 'true' && secrets.VEKTORIS_UPDATER_KEY || '' }}
         run: |
-          export VEKTORIS_UPDATER_PUBKEY=$(node scripts/minisign.mjs --pubkey)
-          pnpm --filter @vektoris/desktop exec tauri build --bundles nsis,msi
+          if [ -n "$UPDATER_KEY" ]; then
+            export VEKTORIS_UPDATER_PUBKEY=$(node scripts/minisign.mjs --pubkey)
+            pnpm --filter @vektoris/desktop exec tauri build --bundles nsis,msi
+          else
+            pnpm --filter @vektoris/desktop exec tauri build --bundles nsis,msi \
+              --config '{"bundle":{"createUpdaterArtifacts":false}}'
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: vektoris-windows

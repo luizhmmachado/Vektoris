@@ -39,6 +39,7 @@ import {
 } from './lib/review';
 import { runAgentTask } from './lib/cloud';
 import { projectContextBlock } from './lib/context';
+import { describeWait } from './lib/resume';
 import { notifyAssistantComplete } from './lib/notifications';
 import type {
   AppPreferences,
@@ -115,6 +116,45 @@ export function App() {
   processIdRef.current = processId;
   const [running, setRunning] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [waiting, setWaiting] = useState<{
+    message: string;
+    remainingMs: number;
+    providers: string[];
+  } | null>(null);
+  const [queueDepth, setQueueDepth] = useState(0);
+  // One prompt at a time: a phone question sent while the desktop is busy waits
+  // in this queue instead of being dropped on the floor.
+  const promptQueue = useRef<Array<() => void>>([]);
+  const queueLock = useRef(false);
+  const acquirePrompt = useCallback(async () => {
+    if (queueLock.current) {
+      await new Promise<void>((resolve) => {
+        promptQueue.current.push(resolve);
+        setQueueDepth(promptQueue.current.length);
+      });
+    }
+    queueLock.current = true;
+  }, []);
+  const releasePrompt = useCallback(() => {
+    const next = promptQueue.current.shift();
+    setQueueDepth(promptQueue.current.length);
+    if (next) {
+      next();
+    } else {
+      queueLock.current = false;
+    }
+  }, []);
+  const runWithQueue = useCallback(
+    async <T,>(task: () => Promise<T>): Promise<T> => {
+      await acquirePrompt();
+      try {
+        return await task();
+      } finally {
+        releasePrompt();
+      }
+    },
+    [acquirePrompt, releasePrompt],
+  );
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastEvent | null>(null);
   const [command, setCommand] = useState('');
@@ -739,9 +779,8 @@ export function App() {
       setToast({ kind: 'error', message: 'Abra um workspace antes de enviar prompts.' });
       return;
     }
-    if (busy) {
-      return;
-    }
+    // `busy` covers other actions (apply, credentials); the prompt itself is
+    // serialised by the queue below so a queued question is never lost.
     setCenterView('chat');
     setBusy(true);
     setStreaming({ text: '', providerId: '' });
@@ -774,12 +813,14 @@ export function App() {
         setActiveSessionId(created.id);
         setSession(created);
       }
-      const user = await api.appendChatMessage({
+      // The user message is written once, outside the retry loop: a resumed run
+      // must not duplicate it in the transcript.
+      let user = await api.appendChatMessage({
         sessionId: target.id,
         role: 'user',
         content: prompt,
       });
-      const history = [...target.messages, user];
+      let history = [...target.messages, user];
       setSession({
         ...target,
         messages: history,
@@ -789,31 +830,52 @@ export function App() {
       setCommand('');
       // Read per prompt, not per launch: the user edits these files while chatting.
       const context = await api.readProjectContext().catch(() => null);
-      const result = await runAgentTask(payload, {
-        sessionId: target.id,
-        prompt,
-        history,
-        projectContext: projectContextBlock(context),
-        rememberPreference: async (entry) => {
-          const saved = await api.rememberPreferences([entry]);
-          if (saved.added > 0) setProjectContext(saved);
-        },
-        ...(mode === 'pinned' && payload.workspace.task.providerId
-          ? { preferredProviderId: payload.workspace.task.providerId }
-          : {}),
-        onDelta: (text, providerId) => {
-          setStreaming((current) => ({ text: (current?.text ?? '') + text, providerId }));
-        },
-        onReset: (providerId) => {
-          setStreaming({ text: '', providerId });
-        },
-        signal: controller.signal,
-      });
+      const sessionId = target.id;
+      const runOnce = () =>
+        runAgentTask(payload, {
+          sessionId,
+          prompt,
+          history,
+          projectContext: projectContextBlock(context),
+          rememberPreference: async (entry) => {
+            const saved = await api.rememberPreferences([entry]);
+            if (saved.added > 0) setProjectContext(saved);
+          },
+          ...(mode === 'pinned' && payload.workspace.task.providerId
+            ? { preferredProviderId: payload.workspace.task.providerId }
+            : {}),
+          onDelta: (text, providerId) => {
+            setStreaming((current) => ({ text: (current?.text ?? '') + text, providerId }));
+          },
+          onReset: (providerId) => {
+            setStreaming({ text: '', providerId });
+          },
+          signal: controller.signal,
+          // Every provider is in cooldown: tell the user the app is waiting,
+          // then let it try again by itself instead of failing the prompt.
+          onWaiting: (plan, remaining) => {
+            setWaiting(
+              remaining > 0
+                ? {
+                    message: describeWait(plan),
+                    remainingMs: remaining,
+                    providers: plan.providerIds,
+                  }
+                : null,
+            );
+            return true;
+          },
+        });
+      const result = await runWithQueue(runOnce);
+      setWaiting(null);
       setToast({
         kind: 'success',
-        message: `Respondido por ${result.agentLabel}`,
+        message:
+          result.waitedMs > 0
+            ? `Respondido por ${result.agentLabel} depois de esperar ${Math.round(result.waitedMs / 1000)} s`
+            : `Respondido por ${result.agentLabel}`,
       });
-      await loadSession(target.id).catch(() => undefined);
+      await loadSession(sessionId).catch(() => undefined);
     } catch (cause) {
       if (target) {
         await loadSession(target.id).catch(() => undefined);
@@ -1033,6 +1095,8 @@ export function App() {
       {hasWorkspace ? (
         <StatusBar
           providerConnected={aiAvailable}
+          {...(waiting ? { waitMessage: waiting.message } : {})}
+          {...(queueDepth > 0 ? { queueDepth } : {})}
           branch={payload.workspace.branch}
           gitStatus={payload.workspace.gitStatus}
           sessionId={activeSessionId ?? payload.sessionId}

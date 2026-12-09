@@ -5,6 +5,7 @@ import {
   ProviderHealthRegistry,
   createAdapterFromPreset,
   createCliAdapter,
+  type AttemptRecord,
   type CliProcessRunner,
   type CliSpawnSpec,
   type CompletionTool,
@@ -15,7 +16,8 @@ import {
 import type { ChatMessage, PendingPatch } from '@vektoris/shared-protocol';
 import { api, isTauri } from './api';
 import { extractRemembered } from './context';
-import { describeAllFailures, describeHandoff } from './failure-copy';
+import { describeAllFailures, describeHandoff, planResume, type ResumePlan } from './failure-copy';
+import { waitForCooldown } from './resume';
 import type {
   BootstrapPayload,
   ChatMessage as StoredChatMessage,
@@ -338,6 +340,15 @@ export interface AgentRunOptions {
   projectContext?: string;
   /** Adds one entry to the memory file when the user states a new rule. */
   rememberPreference?: (entry: string) => Promise<void>;
+  /**
+   * Called with the plan and with the remaining time, and resolves true when
+   * the app should send the prompt again by itself.
+   */
+  onWaiting?: (plan: ResumePlan, remainingMs: number) => Promise<boolean> | boolean;
+  /** Overrides the clock of the health registry (tests pin it). */
+  clock?: { now: () => number };
+  /** Overrides the countdown sleep (tests advance the clock instead). */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   /** Full persisted history, including the new user message. */
   history: StoredChatMessage[];
   prompt: string;
@@ -356,12 +367,63 @@ export interface AgentRunResult {
   /** Resolved provider name plus model, e.g. "Groq · llama-3.3-70b-versatile". */
   agentLabel: string;
   remembered: string[];
+  /** How long the app waited on its own before an answer arrived. */
+  waitedMs: number;
+}
+
+const MAX_AUTO_RESUMES = 3;
+
+/**
+ * The caller may rewrite the error that reaches the user (plain-words copy),
+ * so the chain summary is carried on the object itself.
+ */
+function failureAttempts(cause: unknown): AttemptRecord[] {
+  let current: unknown = cause;
+  // The desktop layer rethrows a readable Error with the original as `cause`.
+  for (let depth = 0; depth < 5 && current; depth += 1) {
+    if (current instanceof AllProvidersFailedError) return current.attempts;
+    const attempts = (current as { attempts?: unknown }).attempts;
+    if (Array.isArray(attempts)) return attempts as AttemptRecord[];
+    current = (current as { cause?: unknown }).cause;
+  }
+  return [];
 }
 
 export async function runAgentTask(
   payload: BootstrapPayload,
   options: AgentRunOptions,
 ): Promise<AgentRunResult> {
+  let waitedMs = 0;
+  for (let resume = 0; ; resume += 1) {
+    try {
+      const result = await executeAgentTask(payload, options);
+      return { ...result, waitedMs };
+    } catch (cause) {
+      // Every provider is resting: waiting is the only thing that can help.
+      // The error is rebuilt by the caller, so the attempts are the only source.
+      const attempts = failureAttempts(cause);
+      const plan = resume < MAX_AUTO_RESUMES ? planResume(attempts) : null;
+      if (!plan || !options.onWaiting) throw cause;
+      if (!(await options.onWaiting(plan, plan.waitMs))) throw cause;
+      // Only the countdown lives here; the loop sends the prompt again, so a
+      // second cooldown is waited out (up to MAX_AUTO_RESUMES) instead of
+      // surfacing the same failure twice.
+      waitedMs += await waitForCooldown({
+        plan,
+        signal: options.signal,
+        onProgress: (remaining) => void options.onWaiting?.(plan, remaining),
+        // Tests drive this clock so the wait costs no real time.
+        ...(options.clock ? { now: () => options.clock!.now() } : {}),
+        ...(options.sleep ? { sleep: options.sleep } : {}),
+      });
+    }
+  }
+}
+
+async function executeAgentTask(
+  payload: BootstrapPayload,
+  options: AgentRunOptions,
+): Promise<Omit<AgentRunResult, 'waitedMs'>> {
   options.signal?.throwIfAborted();
   const rustHttp = isTauri();
   // In Tauri mode the webview never sees secrets: Rust swaps the sentinel for
@@ -497,8 +559,11 @@ export async function runAgentTask(
   let streamingProviderId = adapters[0]?.id ?? 'unknown';
   /** Last failed attempt per provider, so the handoff note can explain the why. */
   const failures = new Map<string, { failureKind: string | null; errorMessage: string | null }>();
-  const health = new ProviderHealthRegistry();
-  health.hydrate(persistedHealth(payload.providerHealth));
+  const health = new ProviderHealthRegistry(options.clock ?? {});
+  // The stored record can be older than the cooldown it describes, so it is
+  // read again: a provider that already served its pause is not skipped.
+  const storedHealth = await api.listProviderHealth().catch(() => payload.providerHealth);
+  health.hydrate(persistedHealth(storedHealth));
 
   await api
     .setActiveChat(options.sessionId, options.prompt, adapters[0]?.id ?? null, null)
@@ -507,6 +572,7 @@ export async function runAgentTask(
   const orchestrator = new Orchestrator({
     adapters,
     chain,
+    clock: health.clock,
     health,
     defaultModelByProvider: Object.fromEntries(
       payload.providers.map((provider) => [provider.id, provider.defaultModel]),

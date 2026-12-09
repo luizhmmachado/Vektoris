@@ -67,7 +67,8 @@ function toState(kind: ProviderFailureKind): ProviderHealthState {
  * cooldown but can be shortened by provider headers.
  */
 export class ProviderHealthRegistry {
-  private readonly clock: Clock;
+  /** Shared with callers that must judge cooldowns against the same time. */
+  readonly clock: Clock;
   private readonly states = new Map<string, ProviderHealth>();
   private readonly metadata = new Map<string, ProviderMetadata>();
 
@@ -108,6 +109,15 @@ export class ProviderHealthRegistry {
   hydrate(entries: readonly PersistedProviderHealth[]): void {
     for (const entry of entries) {
       if (entry.state === 'unconfigured' || entry.state === 'disabled') continue;
+      // A pause that already ended is history: restoring it would skip a
+      // provider that is ready to answer again.
+      if (
+        entry.retryAfter !== undefined &&
+        entry.retryAfter !== null &&
+        Date.parse(entry.retryAfter) <= this.clock.now()
+      ) {
+        continue;
+      }
       const retryAfter =
         entry.retryAfter === undefined || entry.retryAfter === null
           ? undefined

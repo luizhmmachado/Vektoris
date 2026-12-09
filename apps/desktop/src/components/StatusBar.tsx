@@ -4,6 +4,10 @@ interface StatusBarProps {
   gitStatus: string;
   sessionId: string;
   storage: string;
+  /** Shown while every provider rests and the app waits on its own. */
+  waitMessage?: string;
+  /** Questions waiting behind the one the app is answering. */
+  queueDepth?: number;
 }
 
 /** Where the status bar names the project: the folder, like the Figma footer. */
@@ -20,6 +24,8 @@ export function StatusBar({
   gitStatus,
   sessionId,
   storage,
+  waitMessage,
+  queueDepth = 0,
 }: StatusBarProps) {
   return (
     <footer className="status-bar">
@@ -31,6 +37,22 @@ export function StatusBar({
         <span className="mono status-code">UTF-8</span>
         <span className="status-sep">/</span>
         <span className="mono status-code">TypeScript</span>
+        {waitMessage ? (
+          <>
+            <span className="status-sep">/</span>
+            <span className="mono status-code status-wait" title={waitMessage}>
+              ⏳ {waitMessage}
+            </span>
+          </>
+        ) : null}
+        {queueDepth > 0 ? (
+          <>
+            <span className="status-sep">/</span>
+            <span className="mono status-code" title="Perguntas na fila">
+              fila: {queueDepth}
+            </span>
+          </>
+        ) : null}
       </div>
       <div className="status-right">
         <span>Sessão {sessionLabel(sessionId)}</span>

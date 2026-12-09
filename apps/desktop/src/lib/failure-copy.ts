@@ -130,6 +130,8 @@ export interface AttemptSummary {
   outcome: string;
   failureKind?: string | null;
   errorMessage?: string | null;
+  /** When a cooled-down provider may be tried again (ISO string from the store). */
+  retryAfter?: string | number | null;
 }
 
 function skippedCopy(attempt: AttemptSummary): string {
@@ -165,6 +167,53 @@ export function describeAllFailures(attempts: AttemptSummary[]): string {
       : `${attempt.providerId}: ${skippedCopy(attempt)}`,
   );
   return `Nenhuma IA respondeu. ${parts.join(' · ')}.`;
+}
+
+export interface ResumePlan {
+  /** How long every provider still has to wait; 0 when retrying right away helps. */
+  waitMs: number;
+  /** Providers that will be retried once the wait ends. */
+  providerIds: string[];
+}
+
+/**
+ * Decides whether waiting can rescue a run. Rejected keys, missing credentials
+ * or a broken model name never fix themselves, so only a cooldown does.
+ */
+export function planResume(
+  attempts: AttemptSummary[],
+  now: number = Date.now(),
+): ResumePlan | null {
+  if (attempts.length === 0) return null;
+  let waitMs = 0;
+  const providerIds: string[] = [];
+  for (const attempt of attempts) {
+    if (attempt.outcome === 'failure') {
+      const kind = attempt.failureKind ?? 'unknown';
+      if (kind !== 'rate_limited' && kind !== 'unavailable' && kind !== 'timeout') return null;
+    } else if (attempt.outcome !== 'skipped_unavailable') {
+      // skipped_unavailable is a cooldown: waiting long enough brings it back.
+      // Missing credentials or an unconfigured CLI would never appear by itself.
+      return null;
+    }
+    const due =
+      typeof attempt.retryAfter === 'number'
+        ? attempt.retryAfter
+        : attempt.retryAfter
+          ? Date.parse(attempt.retryAfter)
+          : now;
+    waitMs = Math.max(waitMs, Math.max(0, due - now));
+    if (!providerIds.includes(attempt.providerId)) providerIds.push(attempt.providerId);
+  }
+  return { waitMs, providerIds };
+}
+
+/** The countdown users read while the app waits on its own. */
+export function waitLabelShort(ms: number): string {
+  const seconds = Math.max(1, Math.ceil(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes}min ${String(seconds % 60).padStart(2, '0')}s`;
 }
 
 /**

@@ -13,6 +13,7 @@ const api = vi.hoisted(() => ({
   recordTimeline: vi.fn(async () => undefined),
   recordAttempt: vi.fn(async () => undefined),
   saveProviderHealth: vi.fn(async () => undefined),
+  listProviderHealth: vi.fn(async (): Promise<unknown[]> => []),
   appendChatMessage: vi.fn(),
   setChatSessionProvider: vi.fn(async () => undefined),
   runCliAgent: vi.fn(),
@@ -111,6 +112,7 @@ function userMessage(content: string): ChatMessage {
 
 afterEach(() => {
   vi.clearAllMocks();
+  vi.restoreAllMocks();
 });
 
 describe('history compaction', () => {
@@ -120,10 +122,27 @@ describe('history compaction', () => {
     const history: ChatMessage[] = [
       { ...base, id: randomUUID(), seq: 1, role: 'user', content: 'first' },
       {
-        ...base, id: randomUUID(), seq: 2, role: 'assistant', content: null,
-        toolCalls: [{ id: 'c1', type: 'function', function: { name: 'list_workspace_files', arguments: '{}' } }],
+        ...base,
+        id: randomUUID(),
+        seq: 2,
+        role: 'assistant',
+        content: null,
+        toolCalls: [
+          {
+            id: 'c1',
+            type: 'function',
+            function: { name: 'list_workspace_files', arguments: '{}' },
+          },
+        ],
       },
-      { ...base, id: randomUUID(), seq: 3, role: 'tool', content: 'x'.repeat(400_000), toolCallId: 'c1' },
+      {
+        ...base,
+        id: randomUUID(),
+        seq: 3,
+        role: 'tool',
+        content: 'x'.repeat(400_000),
+        toolCallId: 'c1',
+      },
       { ...base, id: randomUUID(), seq: 4, role: 'assistant', content: 'final answer' },
       { ...base, id: randomUUID(), seq: 5, role: 'user', content: 'second' },
     ];
@@ -136,8 +155,18 @@ describe('history compaction', () => {
     const history: ChatMessage[] = [
       { ...base, id: randomUUID(), seq: 1, role: 'user', content: 'first' },
       {
-        ...base, id: randomUUID(), seq: 2, role: 'assistant', content: null,
-        toolCalls: [{ id: 'c1', type: 'function', function: { name: 'list_workspace_files', arguments: '{}' } }],
+        ...base,
+        id: randomUUID(),
+        seq: 2,
+        role: 'assistant',
+        content: null,
+        toolCalls: [
+          {
+            id: 'c1',
+            type: 'function',
+            function: { name: 'list_workspace_files', arguments: '{}' },
+          },
+        ],
       },
       { ...base, id: randomUUID(), seq: 3, role: 'tool', content: 'partial', toolCallId: 'c1' },
     ];
@@ -166,23 +195,72 @@ describe('runAgentTask', () => {
       };
     });
     api.appendChatMessage.mockImplementation(async (input: Record<string, unknown>) => ({
-      id: randomUUID(), seq: 9, content: null, toolCalls: null, toolCallId: null,
-      providerId: null, model: null, createdAt: new Date().toISOString(), ...input,
+      id: randomUUID(),
+      seq: 9,
+      content: null,
+      toolCalls: null,
+      toolCallId: null,
+      providerId: null,
+      model: null,
+      createdAt: new Date().toISOString(),
+      ...input,
     }));
     const stamp = new Date().toISOString();
     const history: ChatMessage[] = [
-      { id: randomUUID(), sessionId: 'session_1', seq: 1, role: 'user', content: 'first', createdAt: stamp },
       {
-        id: randomUUID(), sessionId: 'session_1', seq: 2, role: 'assistant', content: null, createdAt: stamp,
-        toolCalls: [{ id: 'c1', type: 'function', function: { name: 'list_workspace_files', arguments: '{}' } }],
+        id: randomUUID(),
+        sessionId: 'session_1',
+        seq: 1,
+        role: 'user',
+        content: 'first',
+        createdAt: stamp,
       },
-      { id: randomUUID(), sessionId: 'session_1', seq: 3, role: 'tool', content: 'HUGE-TOOL-OUTPUT', toolCallId: 'c1', createdAt: stamp },
-      { id: randomUUID(), sessionId: 'session_1', seq: 4, role: 'assistant', content: 'done first', createdAt: stamp },
-      { id: randomUUID(), sessionId: 'session_1', seq: 5, role: 'user', content: 'second prompt', createdAt: stamp },
+      {
+        id: randomUUID(),
+        sessionId: 'session_1',
+        seq: 2,
+        role: 'assistant',
+        content: null,
+        createdAt: stamp,
+        toolCalls: [
+          {
+            id: 'c1',
+            type: 'function',
+            function: { name: 'list_workspace_files', arguments: '{}' },
+          },
+        ],
+      },
+      {
+        id: randomUUID(),
+        sessionId: 'session_1',
+        seq: 3,
+        role: 'tool',
+        content: 'HUGE-TOOL-OUTPUT',
+        toolCallId: 'c1',
+        createdAt: stamp,
+      },
+      {
+        id: randomUUID(),
+        sessionId: 'session_1',
+        seq: 4,
+        role: 'assistant',
+        content: 'done first',
+        createdAt: stamp,
+      },
+      {
+        id: randomUUID(),
+        sessionId: 'session_1',
+        seq: 5,
+        role: 'user',
+        content: 'second prompt',
+        createdAt: stamp,
+      },
     ];
     try {
       await runAgentTask(payload([provider('a', server.baseUrl)]), {
-        sessionId: 'session_1', history, prompt: 'second prompt',
+        sessionId: 'session_1',
+        history,
+        prompt: 'second prompt',
       });
       expect(seen[0]).not.toContain('HUGE-TOOL-OUTPUT');
       expect(seen[0]).not.toContain('"role":"tool"');
@@ -302,6 +380,60 @@ describe('runAgentTask', () => {
     } finally {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('waits out a cooldown and answers instead of failing the prompt', async () => {
+    const server = await serve(() => ({
+      status: 200,
+      body: {
+        model: 'test-model',
+        choices: [
+          { message: { role: 'assistant', content: 'depois da pausa' }, finish_reason: 'stop' },
+        ],
+      },
+    }));
+    const only = provider('a', server.baseUrl);
+    // A frozen clock: hydrated states are compared against it, and then the
+    // orchestrator asks again once the wait is over. The provider paused for
+    // 20 ms, which is over by then.
+    let frozen = Date.now();
+    const clock = { now: () => frozen };
+    const stored = [
+      {
+        providerId: 'a',
+        state: 'rate_limited',
+        retryAfter: new Date(frozen + 20).toISOString(),
+        consecutiveFailures: 1,
+      },
+    ];
+    api.listProviderHealth.mockImplementation(async () => stored);
+    // The desktop layer rebuilds the failure message, so the attempts travel
+    // on the error object itself.
+    const plans: unknown[] = [];
+    try {
+      const result = await runAgentTask(payload([only]), {
+        sessionId: 'session_1',
+        history: [],
+        prompt: 'oi',
+        clock,
+        sleep: async (ms) => {
+          frozen += ms;
+        },
+        onWaiting: (next) => {
+          plans.push(next);
+          try {
+            return true;
+          } finally {
+            frozen += next.waitMs + 1;
+          }
+        },
+      });
+      expect(plans.length).toBeGreaterThan(0);
+      expect(result.content).toContain('depois da pausa');
+      expect(result.waitedMs).toBeLessThanOrEqual(100);
+    } finally {
+      server.server.close();
     }
   });
 

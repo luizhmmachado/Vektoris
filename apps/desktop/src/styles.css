@@ -1341,6 +1341,14 @@ kbd {
   color: var(--del-text);
 }
 
+.status-wait {
+  color: var(--warning, #f0b429);
+  max-width: 46ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .commit-dialog {
   max-width: 620px;
   width: min(620px, 92vw);

@@ -70,7 +70,8 @@ mod tests {
     #[test]
     fn catalog_contains_the_twelve_free_cloud_presets() {
         assert_eq!(catalog().free_cloud_ids.len(), 12);
-        assert_eq!(catalog().default_chain.len(), 13);
+        // DeepAI was appended to the shipped chain; the free picks stayed at twelve.
+        assert_eq!(catalog().default_chain.len(), 14);
         assert!(provider_exists("deepai"));
         assert!(provider_exists("openrouter"));
         assert!(provider_requires_api_key("groq"));

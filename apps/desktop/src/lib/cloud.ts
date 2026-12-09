@@ -8,11 +8,13 @@ import {
   type CliProcessRunner,
   type CliSpawnSpec,
   type CompletionTool,
+  type LLMProviderAdapter,
   type PersistedProviderHealth,
   type ProviderPreset as OrchestratorPreset,
 } from '@vektoris/core-orchestrator';
 import type { ChatMessage, PendingPatch } from '@vektoris/shared-protocol';
 import { api, isTauri } from './api';
+import { extractRemembered } from './context';
 import { describeAllFailures, describeHandoff } from './failure-copy';
 import type {
   BootstrapPayload,
@@ -323,8 +325,19 @@ class TauriCliRunner implements CliProcessRunner {
   }
 }
 
+/** Who answered: enough to credit the right model on a commit trailer. */
+export interface AgentLabel {
+  providerId: string;
+  providerName: string;
+  model: string | null;
+}
+
 export interface AgentRunOptions {
   sessionId: string;
+  /** `context.md` and `memory.md` rendered by `projectContextBlock`. */
+  projectContext?: string;
+  /** Adds one entry to the memory file when the user states a new rule. */
+  rememberPreference?: (entry: string) => Promise<void>;
   /** Full persisted history, including the new user message. */
   history: StoredChatMessage[];
   prompt: string;
@@ -340,6 +353,9 @@ export interface AgentRunResult {
   providerId: string;
   model: string;
   content: string;
+  /** Resolved provider name plus model, e.g. "Groq · llama-3.3-70b-versatile". */
+  agentLabel: string;
+  remembered: string[];
 }
 
 export async function runAgentTask(
@@ -379,16 +395,30 @@ export async function runAgentTask(
     }
   }
 
+  const adapterLabels = new Map<string, AgentLabel>();
   const adapters = entries.flatMap((entry) => {
     const provider = byId.get(entry.providerId);
     if (!provider) return [];
-    if (provider.transport === 'cli') {
+    const isCli = provider.transport === 'cli';
+    // Every adapter records the provider and model that answered, so a patch
+    // can name its author even after the chain moved on to someone else.
+    const stamp = (adapter: LLMProviderAdapter) => {
+      adapterLabels.set(adapter.id, {
+        providerId: provider.id,
+        providerName: provider.displayName,
+        model: entry.model ?? provider.defaultModel ?? null,
+      });
+      return adapter;
+    };
+    if (isCli) {
       try {
         return [
-          createCliAdapter(provider.id, {
-            runner: new TauriCliRunner(provider.id),
-            ...(entry.model ? { model: entry.model } : {}),
-          }),
+          stamp(
+            createCliAdapter(provider.id, {
+              runner: new TauriCliRunner(provider.id),
+              ...(entry.model ? { model: entry.model } : {}),
+            }),
+          ),
         ];
       } catch {
         return [];
@@ -411,11 +441,13 @@ export async function runAgentTask(
     if (provider.requiresApiKey && !apiKey) return [];
     try {
       return [
-        createAdapterFromPreset(preset(provider), {
-          ...(apiKey ? { apiKey } : {}),
-          ...(accountId ? { accountId } : {}),
-          ...(rustHttp ? { fetchImpl: createRustFetch(provider.id) } : {}),
-        }),
+        stamp(
+          createAdapterFromPreset(preset(provider), {
+            ...(apiKey ? { apiKey } : {}),
+            ...(accountId ? { accountId } : {}),
+            ...(rustHttp ? { fetchImpl: createRustFetch(provider.id) } : {}),
+          }),
+        ),
       ];
     } catch {
       return [];
@@ -450,6 +482,9 @@ export async function runAgentTask(
         'If you have workspace tools, inspect real files before proposing changes and call propose_file_edit with a complete unified diff. Never claim an edit was applied.',
         'If you are a CLI coding agent running in the disposable shadow worktree, use your own tools to edit files directly; Vektoris captures your diff for review.',
         `Workspace: ${payload.workspace.name} (${payload.workspace.root || 'no workspace selected'})`,
+        // The user's own briefing and remembered rules, when the project has them.
+        ...(options.projectContext ? [options.projectContext] : []),
+        'When the user states a rule about how this project should be worked on, restate it once at the end of your reply as a line starting with "LEMBRE:". Short imperative sentences only; skip it when nothing durable was said.',
         listedFiles.length === 0
           ? 'Workspace files: unavailable until a workspace is opened.'
           : `Workspace files (${listedFiles.length}${files.length > listedFiles.length ? ` of ${files.length}` : ''}):\n${listedFiles.join('\n')}`,
@@ -566,9 +601,17 @@ export async function runAgentTask(
 
     const provider = byId.get(result.providerId);
     const isCli = provider?.transport === 'cli';
+    const label = adapterLabels.get(result.providerId);
+    const agentLabel =
+      label === undefined
+        ? result.providerId
+        : `${label.providerName} · ${result.completion.model || label.model || 'modelo padrão'}`;
     if (isCli || result.completion.toolCalls.length === 0) {
+      // A `LEMBRE:` line is a rule for the next sessions, not something to read.
+      const remembered = extractRemembered(result.completion.content);
       const content =
-        result.completion.content.trim() ||
+        remembered.text ||
+        (!isCli && result.completion.content.trim()) ||
         (isCli
           ? 'Alterações aplicadas no shadow worktree. Revise o diff na aba Revisão.'
           : '(the provider returned no text)');
@@ -591,7 +634,16 @@ export async function runAgentTask(
         )
         .catch(() => undefined);
       saveHealth(health);
-      return { providerId: result.providerId, model: result.completion.model, content };
+      for (const entry of remembered.entries) {
+        await options.rememberPreference?.(entry).catch(() => undefined);
+      }
+      return {
+        providerId: result.providerId,
+        model: result.completion.model,
+        content,
+        agentLabel,
+        remembered: remembered.entries,
+      };
     }
 
     const toolCalls = result.completion.toolCalls.map((call) => ({

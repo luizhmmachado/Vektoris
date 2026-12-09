@@ -46,6 +46,27 @@ impl Default for BridgeSettings {
     }
 }
 
+/// Preferences of the app itself, stored next to the data so they outlive a
+/// release: what the agent may learn on its own and who signs a commit.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AppPreferences {
+    /// Read the user's constraints at the end of a session and append them to
+    /// `.vektoris/memory.md`, so "don't touch X" survives the next chat.
+    pub learn_preferences: bool,
+    /// Credit the model that produced the patches as a co-author of the commit.
+    pub commit_co_authors: bool,
+}
+
+impl Default for AppPreferences {
+    fn default() -> Self {
+        Self {
+            learn_preferences: true,
+            commit_co_authors: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TimelineEntry {
@@ -213,6 +234,7 @@ pub struct Inner {
     pub timeline: Mutex<Vec<TimelineEntry>>,
     pub recent_workspaces: Mutex<Vec<String>>,
     pub bridge_settings: Mutex<BridgeSettings>,
+    pub preferences: Mutex<AppPreferences>,
     pub custom_providers: Mutex<Vec<serde_json::Value>>,
     pub sessions: SessionStore,
     pub session_id: String,
@@ -272,6 +294,7 @@ impl AppState {
             timeline: Mutex::new(Vec::new()),
             recent_workspaces: Mutex::new(load_recent_workspaces(&data_dir)),
             bridge_settings: Mutex::new(load_bridge_settings(&data_dir)),
+            preferences: Mutex::new(load_preferences(&data_dir)),
             custom_providers: Mutex::new(load_custom_providers(&data_dir)),
             sessions,
             session_id: format!("session-{}", &Uuid::new_v4().to_string()[..8]),
@@ -621,6 +644,27 @@ impl AppState {
         capture_diff(&shadow.path).map_err(|error| error.to_string())
     }
 
+    pub fn preferences(&self) -> AppPreferences {
+        self.inner
+            .preferences
+            .lock()
+            .map(|value| value.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn save_preferences(&self, next: AppPreferences) -> Result<AppPreferences, String> {
+        let path = self.inner.data_dir.join(PREFERENCES_FILE);
+        let json = serde_json::to_string_pretty(&next).map_err(|error| error.to_string())?;
+        fs::write(&path, format!("{json}\n")).map_err(|error| error.to_string())?;
+        let mut stored = self
+            .inner
+            .preferences
+            .lock()
+            .map_err(|error| error.to_string())?;
+        *stored = next.clone();
+        Ok(next)
+    }
+
     pub fn bridge_settings(&self) -> BridgeSettings {
         self.inner
             .bridge_settings
@@ -709,6 +753,14 @@ fn load_recent_workspaces(data_dir: &Path) -> Vec<String> {
 }
 
 const BRIDGE_SETTINGS_FILE: &str = "bridge-settings.json";
+const PREFERENCES_FILE: &str = "preferences.json";
+
+fn load_preferences(data_dir: &Path) -> AppPreferences {
+    fs::read_to_string(data_dir.join(PREFERENCES_FILE))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
 
 fn load_bridge_settings(data_dir: &Path) -> BridgeSettings {
     fs::read_to_string(data_dir.join(BRIDGE_SETTINGS_FILE))

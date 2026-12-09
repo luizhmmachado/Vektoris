@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { approveEveryPatch, selectedHunkIds } from './review';
 import type {
   AgentOutputEvent,
+  AppPreferences,
   ApplyOutcome,
   AttemptRecord,
   BootstrapPayload,
@@ -22,6 +23,7 @@ import type {
   HunkDecision,
   PatchRecord,
   ProcessExitEvent,
+  ProjectContext,
   ProviderHealthRecord,
   ProviderUsage,
   TaskView,
@@ -329,6 +331,28 @@ export const api = {
     isTauri()
       ? invoke<{ allowAnyProject: boolean }>('save_bridge_preferences', { allowAnyProject })
       : desktopOnly(),
+  appPreferences: (): Promise<AppPreferences> =>
+    isTauri()
+      ? invoke<AppPreferences>('app_preferences')
+      : Promise.resolve({ learnPreferences: true, commitCoAuthors: true }),
+  saveAppPreferences: (input: AppPreferences): Promise<AppPreferences> =>
+    isTauri() ? invoke<AppPreferences>('save_app_preferences', { ...input }) : desktopOnly(),
+  readProjectContext: (): Promise<ProjectContext | null> =>
+    isTauri() ? invoke<ProjectContext | null>('read_project_context') : Promise.resolve(null),
+  saveProjectContext: (kind: 'context' | 'memory', content: string): Promise<ProjectContext> =>
+    isTauri() ? invoke<ProjectContext>('save_project_context', { kind, content }) : desktopOnly(),
+  rememberPreferences: (entries: string[]): Promise<ProjectContext & { added: number }> =>
+    isTauri()
+      ? invoke<ProjectContext & { added: number }>('remember_preferences', { entries })
+      : Promise.resolve({
+          root: '',
+          contextPath: '',
+          memoryPath: '',
+          context: '',
+          memory: '',
+          memoryEntries: [],
+          added: 0,
+        }),
   cliConnections: (force?: boolean) =>
     isTauri()
       ? invoke<CliConnection[]>('cli_connections', { force: force ?? false })

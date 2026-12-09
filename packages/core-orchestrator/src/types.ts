@@ -87,6 +87,8 @@ export interface ModelInfo {
 export interface LLMProviderAdapter {
   readonly id: string;
   readonly displayName: string;
+  /** Default model of this adapter; used when a run result omits one. */
+  readonly model?: string;
   readonly kind: ProviderKind;
   readonly capabilities: ProviderCapabilities;
   isConfigured(): boolean;

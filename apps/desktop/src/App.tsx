@@ -37,6 +37,7 @@ import {
   summarizePatches,
 } from './lib/review';
 import { runAgentTask } from './lib/cloud';
+import { projectContextBlock } from './lib/context';
 import { notifyAssistantComplete } from './lib/notifications';
 import type {
   BootstrapPayload,
@@ -45,6 +46,7 @@ import type {
   ChatSessionSummary,
   CliConnection,
   HunkDecision,
+  ProjectContext,
   ProviderUsage,
   ToastEvent,
 } from './lib/types';
@@ -80,6 +82,7 @@ function decodeBase64(value: string): Uint8Array {
 
 export function App() {
   const [payload, setPayload] = useState<BootstrapPayload | null>(null);
+  const [, setProjectContext] = useState<ProjectContext | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'split' | 'unified'>('split');
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -141,6 +144,11 @@ export function App() {
       setPayload(next);
       setCliConnections(next.cliConnections ?? []);
       setUsage(next.usage ?? []);
+      // The briefing belongs to the workspace, so it is re-read on every switch.
+      void api
+        .readProjectContext()
+        .then((context) => setProjectContext(context))
+        .catch(() => setProjectContext(null));
       const scoped = next.sessions.filter(
         (item) => !next.workspace.root || item.workspaceRoot === next.workspace.root,
       );
@@ -740,10 +748,17 @@ export function App() {
         updatedAt: user.createdAt,
       });
       setCommand('');
+      // Read per prompt, not per launch: the user edits these files while chatting.
+      const context = await api.readProjectContext().catch(() => null);
       const result = await runAgentTask(payload, {
         sessionId: target.id,
         prompt,
         history,
+        projectContext: projectContextBlock(context),
+        rememberPreference: async (entry) => {
+          const saved = await api.rememberPreferences([entry]);
+          if (saved.added > 0) setProjectContext(saved);
+        },
         ...(mode === 'pinned' && payload.workspace.task.providerId
           ? { preferredProviderId: payload.workspace.task.providerId }
           : {}),
@@ -755,7 +770,10 @@ export function App() {
         },
         signal: controller.signal,
       });
-      setToast({ kind: 'success', message: `Respondido por ${result.providerId}` });
+      setToast({
+        kind: 'success',
+        message: `Respondido por ${result.agentLabel}`,
+      });
       await loadSession(target.id).catch(() => undefined);
     } catch (cause) {
       if (target) {

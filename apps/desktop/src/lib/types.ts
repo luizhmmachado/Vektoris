@@ -277,6 +277,21 @@ export interface BridgePairing {
   hosts?: string[];
 }
 
+/** `.vektoris/context.md` and `.vektoris/memory.md`, the two prompt files. */
+export interface ProjectContext {
+  root: string;
+  contextPath: string;
+  memoryPath: string;
+  context: string;
+  memory: string;
+  memoryEntries: string[];
+}
+
+export interface AppPreferences {
+  learnPreferences: boolean;
+  commitCoAuthors: boolean;
+}
+
 /** What the Runtime tab shows about the companion's project permissions. */
 export interface BridgePreferences {
   allowAnyProject: boolean;

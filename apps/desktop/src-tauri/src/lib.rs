@@ -2,6 +2,7 @@ mod bridge;
 mod chat;
 mod cloud;
 mod commands;
+mod context;
 mod providers;
 mod runtime_status;
 mod state;
@@ -104,6 +105,11 @@ pub fn run() {
             commands::bridge_status,
             commands::bridge_pairing,
             commands::bridge_preferences,
+            commands::app_preferences,
+            commands::save_app_preferences,
+            commands::read_project_context,
+            commands::save_project_context,
+            commands::remember_preferences,
             commands::save_bridge_preferences,
             commands::open_external,
         ])

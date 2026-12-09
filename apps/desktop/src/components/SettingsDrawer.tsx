@@ -7,16 +7,18 @@ import {
   type CustomProviderExample,
 } from '../lib/providerGuides';
 import type {
+  AppPreferences,
   BridgePreferences,
   BridgeStatus,
   ChainConfig,
   CliConnection,
   CredentialStatus,
+  ProjectContext,
   ProviderPreset,
   ProviderUsage,
 } from '../lib/types';
 
-export type SettingsTab = 'guide' | 'providers' | 'credentials' | 'runtime';
+export type SettingsTab = 'guide' | 'context' | 'providers' | 'credentials' | 'runtime';
 
 export interface SettingsDrawerProps {
   open: boolean;
@@ -139,6 +141,15 @@ export function SettingsDrawer({
   const [bridgePrefs, setBridgePrefs] = useState<BridgePreferences | null>(null);
   const [riskOpen, setRiskOpen] = useState(false);
   const [savingPrefs, setSavingPrefs] = useState(false);
+  const [projectContext, setProjectContext] = useState<ProjectContext | null>(null);
+  const [contextDraft, setContextDraft] = useState('');
+  const [memoryDraft, setMemoryDraft] = useState('');
+  const [contextNotice, setContextNotice] = useState<string | null>(null);
+  const [savingContext, setSavingContext] = useState<'context' | 'memory' | null>(null);
+  const [preferences, setPreferences] = useState<AppPreferences>({
+    learnPreferences: true,
+    commitCoAuthors: true,
+  });
 
   useEffect(() => {
     setDraft(chain);
@@ -166,6 +177,57 @@ export function SettingsDrawer({
       .then(setBridgePrefs)
       .catch(() => undefined);
   }, [open, tab]);
+
+  // Both files are read on open and after every switch: they are plain
+  // Markdown on disk, so another editor may have touched them meanwhile.
+  useEffect(() => {
+    if (!open || tab !== 'context') return;
+    setContextNotice(null);
+    void Promise.all([api.readProjectContext(), api.appPreferences()])
+      .then(([context, prefs]) => {
+        setProjectContext(context);
+        setContextDraft(context?.context ?? '');
+        setMemoryDraft(context?.memory ?? '');
+        setPreferences(prefs);
+      })
+      .catch((cause: unknown) =>
+        setContextNotice(cause instanceof Error ? cause.message : String(cause)),
+      );
+  }, [open, tab]);
+
+  const saveContext = async (kind: 'context' | 'memory') => {
+    setSavingContext(kind);
+    try {
+      const saved = await api.saveProjectContext(
+        kind,
+        kind === 'context' ? contextDraft : memoryDraft,
+      );
+      setProjectContext(saved);
+      setContextDraft(saved.context);
+      setMemoryDraft(saved.memory);
+      setContextNotice(
+        kind === 'context'
+          ? 'Contexto salvo: entrou em todos os próximos prompts.'
+          : `Memória salva: ${saved.memoryEntries.length} regra(s) ativa(s).`,
+      );
+    } catch (cause) {
+      setContextNotice(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setSavingContext(null);
+    }
+  };
+
+  const savePreferences = async (patch: Partial<AppPreferences>) => {
+    const next = { ...preferences, ...patch };
+    setPreferences(next);
+    try {
+      setPreferences(await api.saveAppPreferences(next));
+      setContextNotice('Preferência salva.');
+    } catch (cause) {
+      setPreferences(preferences);
+      setContextNotice(cause instanceof Error ? cause.message : String(cause));
+    }
+  };
 
   const saveProjectPermission = async (allowAnyProject: boolean) => {
     setSavingPrefs(true);
@@ -338,6 +400,13 @@ export function SettingsDrawer({
           </button>
           <button
             type="button"
+            className={tab === 'context' ? 'is-active' : ''}
+            onClick={() => onTab('context')}
+          >
+            Projeto
+          </button>
+          <button
+            type="button"
             className={tab === 'providers' ? 'is-active' : ''}
             onClick={() => onTab('providers')}
           >
@@ -360,6 +429,112 @@ export function SettingsDrawer({
         </nav>
 
         <div className="drawer-body">
+          {tab === 'context' ? (
+            <section className="drawer-section">
+              <div className="runtime-card project-permission-card">
+                <div>
+                  <strong>Contexto do projeto</strong>
+                  <span className="mono chain-meta">
+                    {projectContext
+                      ? `${projectContext.root}/.vektoris`
+                      : 'abra um projeto para editar os arquivos'}
+                  </span>
+                  <span className="drawer-copy">
+                    Os dois arquivos abaixo entram em <strong>todo prompt</strong> deste projeto, em
+                    qualquer IA da cadeia. Ficam no repositório: dá para versionar, revisar no diff
+                    e editar por fora.
+                  </span>
+                </div>
+              </div>
+              <div className="context-editor">
+                <div className="context-editor-head">
+                  <div>
+                    <span className="mono eyebrow">context.md</span>
+                    <p className="drawer-copy">
+                      Briefing do produto: arquitetura, convenções, o que a IA precisa saber antes
+                      de sugerir código. É o seu “AGENTS.md”.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="mini-button"
+                    disabled={!projectContext || savingContext !== null}
+                    onClick={() => void saveContext('context')}
+                  >
+                    Salvar
+                  </button>
+                </div>
+                <textarea
+                  className="context-text mono"
+                  rows={7}
+                  value={contextDraft}
+                  placeholder={
+                    '# Projeto\n- app desktop em Tauri v2 + React\n- sempre use pnpm\n- não altere .github/workflows'
+                  }
+                  onChange={(event) => setContextDraft(event.target.value)}
+                  disabled={!projectContext}
+                />
+              </div>
+              <div className="context-editor">
+                <div className="context-editor-head">
+                  <div>
+                    <span className="mono eyebrow">memory.md</span>
+                    <p className="drawer-copy">
+                      Preferências que o Vektoris aprendeu nas conversas (“não mexa em X”). Cada
+                      linha com “- ” é uma regra ativa.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="mini-button"
+                    disabled={!projectContext || savingContext !== null}
+                    onClick={() => void saveContext('memory')}
+                  >
+                    Salvar
+                  </button>
+                </div>
+                <textarea
+                  className="context-text mono"
+                  rows={7}
+                  value={memoryDraft}
+                  placeholder={
+                    '# Preferências lembradas pelo Vektoris\n- não mexa no workflow de release\n- prefira pnpm'
+                  }
+                  onChange={(event) => setMemoryDraft(event.target.value)}
+                  disabled={!projectContext}
+                />
+                <div className="context-options">
+                  <label className="context-switch">
+                    <input
+                      type="checkbox"
+                      checked={preferences.learnPreferences}
+                      onChange={(event) =>
+                        void savePreferences({ learnPreferences: event.target.checked })
+                      }
+                    />
+                    <span>
+                      Aprender preferências automaticamente ao fim de cada conversa
+                      {projectContext ? ` (${projectContext.memoryEntries.length} ativas)` : ''}
+                    </span>
+                  </label>
+                  <label className="context-switch">
+                    <input
+                      type="checkbox"
+                      checked={preferences.commitCoAuthors}
+                      onChange={(event) =>
+                        void savePreferences({ commitCoAuthors: event.target.checked })
+                      }
+                    />
+                    <span>
+                      Marcar a IA que fez o trabalho como coautora dos commits (ex.:
+                      <span className="mono"> Co-authored-by: Groq · llama-3.3-70b </span>)
+                    </span>
+                  </label>
+                </div>
+                {contextNotice ? <p className="drawer-copy">{contextNotice}</p> : null}
+              </div>
+            </section>
+          ) : null}
           {tab === 'guide' ? (
             <section className="drawer-section guide">
               <div className="guide-hero">

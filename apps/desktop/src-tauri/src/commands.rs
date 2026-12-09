@@ -1116,6 +1116,72 @@ pub fn bridge_status(state: State<'_, AppState>) -> Result<serde_json::Value, St
     }))
 }
 
+#[tauri::command(rename_all = "camelCase")]
+pub fn app_preferences(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    serde_json::to_value(state.preferences()).map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn save_app_preferences(
+    state: State<'_, AppState>,
+    learn_preferences: bool,
+    commit_co_authors: bool,
+) -> Result<serde_json::Value, String> {
+    let next = crate::state::AppPreferences {
+        learn_preferences,
+        commit_co_authors,
+    };
+    let saved = state.save_preferences(next)?;
+    serde_json::to_value(saved).map_err(|error| error.to_string())
+}
+
+/// The two Markdown files that steer every prompt for this project.
+#[tauri::command(rename_all = "camelCase")]
+pub fn read_project_context(
+    state: State<'_, AppState>,
+) -> Result<Option<serde_json::Value>, String> {
+    let root = state.lock_workspace()?.root.clone();
+    if root.as_os_str().is_empty() {
+        return Ok(None);
+    }
+    let context = crate::context::load(&root);
+    serde_json::to_value(context)
+        .map(Some)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn save_project_context(
+    state: State<'_, AppState>,
+    kind: String,
+    content: String,
+) -> Result<serde_json::Value, String> {
+    let root = state.lock_workspace()?.root.clone();
+    if root.as_os_str().is_empty() {
+        return Err("Abra um projeto antes de editar o contexto.".to_string());
+    }
+    let saved = crate::context::save(&root, &kind, &content)?;
+    serde_json::to_value(saved).map_err(|error| error.to_string())
+}
+
+/// Lessons extracted at the end of a session, appended to `memory.md`.
+#[tauri::command(rename_all = "camelCase")]
+pub fn remember_preferences(
+    state: State<'_, AppState>,
+    entries: Vec<String>,
+) -> Result<serde_json::Value, String> {
+    let root = state.lock_workspace()?.root.clone();
+    if root.as_os_str().is_empty() {
+        return Ok(serde_json::json!({ "added": 0 }));
+    }
+    let (context, added) = crate::context::remember(&root, &entries)?;
+    let mut value = serde_json::to_value(context).map_err(|error| error.to_string())?;
+    if let Some(object) = value.as_object_mut() {
+        object.insert("added".to_string(), serde_json::json!(added));
+    }
+    Ok(value)
+}
+
 /// Companion preferences the phone has to obey; read by the Runtime tab so the
 /// toggle reflects what is saved, not what the window remembers.
 #[tauri::command(rename_all = "camelCase")]

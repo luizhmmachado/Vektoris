@@ -6,6 +6,7 @@ import type {
   ApplyOutcome,
   AttemptRecord,
   BootstrapPayload,
+  BridgePreferences,
   BridgeStatus,
   ChainConfig,
   ChatMessage,
@@ -39,6 +40,8 @@ export const EVENTS = {
   bridgePrompt: 'vektoris://bridge-prompt',
   cliHandoff: 'vektoris://cli-handoff',
   chatSessions: 'vektoris://chat-sessions',
+  chatOpen: 'vektoris://chat-open',
+  projectChanged: 'vektoris://project-changed',
   chat: 'vektoris://chat',
   usage: 'vektoris://usage',
 } as const;
@@ -318,6 +321,14 @@ export const api = {
       : previewMode()
         ? Promise.resolve(PREVIEW_BRIDGE)
         : desktopOnly(),
+  bridgePreferences: (): Promise<BridgePreferences> =>
+    isTauri()
+      ? invoke<BridgePreferences>('bridge_preferences')
+      : Promise.resolve({ allowAnyProject: false, recentProjects: [] }),
+  saveBridgePreferences: (allowAnyProject: boolean): Promise<{ allowAnyProject: boolean }> =>
+    isTauri()
+      ? invoke<{ allowAnyProject: boolean }>('save_bridge_preferences', { allowAnyProject })
+      : desktopOnly(),
   cliConnections: (force?: boolean) =>
     isTauri()
       ? invoke<CliConnection[]>('cli_connections', { force: force ?? false })
@@ -356,6 +367,24 @@ export async function onTimeline(handler: (entry: TimelineEntry) => void): Promi
 }
 export async function onChatMessage(handler: (message: ChatMessage) => void): Promise<UnlistenFn> {
   return isTauri() ? listen<ChatMessage>(EVENTS.chat, ({ payload }) => handler(payload)) : () => {};
+}
+
+/** The phone created or picked a conversation: the window shows the same one. */
+export async function onChatOpen(handler: (sessionId: string) => void): Promise<UnlistenFn> {
+  return isTauri()
+    ? listen<{ sessionId: string }>(EVENTS.chatOpen, ({ payload }) => handler(payload.sessionId))
+    : () => {};
+}
+
+/** A phone switched the open project; the window re-reads its whole payload. */
+export async function onProjectChanged(
+  handler: (project: { name: string; root: string }) => void,
+): Promise<UnlistenFn> {
+  return isTauri()
+    ? listen<{ name: string; root: string }>(EVENTS.projectChanged, ({ payload }) =>
+        handler(payload),
+      )
+    : () => {};
 }
 
 export async function onChatSessions(

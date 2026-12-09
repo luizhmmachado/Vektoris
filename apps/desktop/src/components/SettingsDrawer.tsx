@@ -7,6 +7,7 @@ import {
   type CustomProviderExample,
 } from '../lib/providerGuides';
 import type {
+  BridgePreferences,
   BridgeStatus,
   ChainConfig,
   CliConnection,
@@ -135,6 +136,9 @@ export function SettingsDrawer({
   const [linkNotice, setLinkNotice] = useState<string | null>(null);
   const [modelFilter, setModelFilter] = useState<Record<string, string>>({});
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
+  const [bridgePrefs, setBridgePrefs] = useState<BridgePreferences | null>(null);
+  const [riskOpen, setRiskOpen] = useState(false);
+  const [savingPrefs, setSavingPrefs] = useState(false);
 
   useEffect(() => {
     setDraft(chain);
@@ -152,6 +156,30 @@ export function SettingsDrawer({
   useEffect(() => {
     setLinkNotice(null);
   }, [tab]);
+
+  // The Runtime tab owns the companion toggle; reading it from the host keeps
+  // the card honest after a restart or a change made elsewhere.
+  useEffect(() => {
+    if (!open || tab !== 'runtime') return;
+    void api
+      .bridgePreferences()
+      .then(setBridgePrefs)
+      .catch(() => undefined);
+  }, [open, tab]);
+
+  const saveProjectPermission = async (allowAnyProject: boolean) => {
+    setSavingPrefs(true);
+    try {
+      const next = await api.saveBridgePreferences(allowAnyProject);
+      setBridgePrefs((current) =>
+        current ? { ...current, allowAnyProject: next.allowAnyProject } : current,
+      );
+    } catch (cause) {
+      setBackupNotice(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setSavingPrefs(false);
+    }
+  };
 
   // Edits are persisted as they happen: the order is what decides which provider
   // answers, and a reorder lost by closing the drawer used to look like the chain
@@ -1110,6 +1138,82 @@ export function SettingsDrawer({
 
           {tab === 'runtime' ? (
             <section className="drawer-section">
+              <div className="runtime-card project-permission-card">
+                <div>
+                  <strong>Troca de projeto pelo celular</strong>
+                  <span className="mono chain-meta">
+                    {bridgePrefs?.allowAnyProject
+                      ? 'liberada · qualquer pasta deste computador'
+                      : 'restrita · só os projetos recentes'}
+                  </span>
+                  <span className="drawer-copy">
+                    {bridgePrefs?.allowAnyProject
+                      ? 'Quem tem o app pareado pode abrir qualquer pasta. Desligue para voltar a aceitar apenas os projetos recentes.'
+                      : 'O celular escolhe entre os projetos que já foram abertos aqui. Para trabalhar em uma pasta nova, abra-a no desktop.'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="mini-button"
+                  disabled={savingPrefs || !bridgePrefs}
+                  onClick={() => {
+                    if (!bridgePrefs) return;
+                    if (bridgePrefs.allowAnyProject) {
+                      void saveProjectPermission(false);
+                      return;
+                    }
+                    setRiskOpen(true);
+                  }}
+                >
+                  {bridgePrefs?.allowAnyProject
+                    ? 'Restringir aos recentes'
+                    : 'Permitir troca livre…'}
+                </button>
+              </div>
+              {riskOpen ? (
+                <div className="risk-dialog" role="alertdialog" aria-modal="true">
+                  <span className="mono eyebrow">CONFIRMAÇÃO NECESSÁRIA</span>
+                  <h3>Liberar troca livre de projetos pelo celular?</h3>
+                  <p className="drawer-copy">
+                    Com esta opção ligada, qualquer aparelho pareado (e quem tiver o app aberto com
+                    o token do QR) pode apontar a IA para <strong>qualquer pasta</strong> deste
+                    computador — incluindo pastas pessoais, de credenciais e de outros projetos.
+                  </p>
+                  <ul className="risk-list">
+                    <li>A IA pode ler arquivos dessas pastas ao responder um prompt.</li>
+                    <li>
+                      O conteúdo lido pode ir para o provedor de IA escolhido na cadeia (é como ele
+                      responde).
+                    </li>
+                    <li>Alterações continuam exigindo aprovação de patch aqui no desktop.</li>
+                    <li>Desligue antes de emprestar o celular ou compartilhar o QR.</li>
+                  </ul>
+                  <p className="drawer-copy">
+                    Recomendado só em rede doméstica confiável (LAN ou Tailscale). Se preferir o
+                    padrão, o celular continua limitado aos projetos recentes.
+                  </p>
+                  <div className="risk-actions">
+                    <button
+                      type="button"
+                      className="ghost-button"
+                      onClick={() => setRiskOpen(false)}
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      className="mini-button is-danger"
+                      disabled={savingPrefs}
+                      onClick={() => {
+                        setRiskOpen(false);
+                        void saveProjectPermission(true);
+                      }}
+                    >
+                      Entendi os riscos
+                    </button>
+                  </div>
+                </div>
+              ) : null}
               <div className="runtime-card">
                 <div>
                   <strong>LAN companion bridge</strong>

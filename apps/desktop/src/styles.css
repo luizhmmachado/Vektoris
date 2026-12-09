@@ -1320,6 +1320,65 @@ kbd {
   font-size: 10px;
 }
 
+.project-permission-card {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.project-permission-card .drawer-copy {
+  display: block;
+  margin: 6px 0 0;
+  font-size: 11px;
+}
+
+.project-permission-card .mini-button {
+  align-self: flex-start;
+}
+
+.mini-button.is-danger {
+  border-color: rgba(233, 120, 115, 0.55);
+  color: var(--del-text);
+}
+
+.risk-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  margin-bottom: 10px;
+  border: 1px solid rgba(233, 120, 115, 0.45);
+  border-radius: var(--radius);
+  background: rgba(42, 21, 23, 0.72);
+  animation: fade-in 120ms ease;
+}
+
+.risk-dialog h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.risk-dialog .drawer-copy {
+  margin: 0;
+  font-size: 11px;
+}
+
+.risk-list {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding-left: 18px;
+  font-size: 11px;
+  color: var(--amber-soft);
+}
+
+.risk-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
 .runtime-note {
   margin-top: 18px;
   padding: 12px;

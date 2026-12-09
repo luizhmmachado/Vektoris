@@ -277,6 +277,12 @@ export interface BridgePairing {
   hosts?: string[];
 }
 
+/** What the Runtime tab shows about the companion's project permissions. */
+export interface BridgePreferences {
+  allowAnyProject: boolean;
+  recentProjects: Array<{ name: string; path: string }>;
+}
+
 export interface BridgeStatus {
   running: boolean;
   connectedClients: number;

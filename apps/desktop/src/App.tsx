@@ -18,10 +18,12 @@ import {
   onAgentOutput,
   onBridgePrompt,
   onChatMessage,
+  onChatOpen,
   onChatSessions,
   onCliHandoff,
   onPatches,
   onProcessExit,
+  onProjectChanged,
   onStatus,
   onTimeline,
   onToast,
@@ -305,6 +307,24 @@ export function App() {
             ? current
             : (sessions[0]?.id ?? null),
         );
+      }),
+      () => undefined,
+    );
+
+    register(
+      onChatOpen((sessionId) => {
+        setActiveSessionId(sessionId);
+        setCenterView('chat');
+      }),
+      () => undefined,
+    );
+
+    register(
+      onProjectChanged((project) => {
+        // The phone opened another folder: everything the window caches is
+        // scoped to the old one, so re-read the whole payload.
+        void refresh();
+        setToast({ kind: 'info', message: `Projeto aberto pelo celular: ${project.name}` });
       }),
       () => undefined,
     );

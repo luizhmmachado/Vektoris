@@ -19,6 +19,9 @@ import type {
   CliConnection,
   CloudFetchEvent,
   CloudFetchRequest,
+  CommandOutcome,
+  CommandTool,
+  PendingCommand,
   CredentialImportOutcome,
   CredentialStatus,
   Decision,
@@ -48,6 +51,7 @@ export const EVENTS = {
   chatSessions: 'vektoris://chat-sessions',
   chatOpen: 'vektoris://chat-open',
   projectChanged: 'vektoris://project-changed',
+  commandRequest: 'vektoris://command-request',
   chat: 'vektoris://chat',
   usage: 'vektoris://usage',
 } as const;
@@ -376,6 +380,21 @@ export const api = {
     isTauri() ? invoke<AppPreferences>('save_app_preferences', { ...input }) : desktopOnly(),
   readProjectContext: (): Promise<ProjectContext | null> =>
     isTauri() ? invoke<ProjectContext | null>('read_project_context') : Promise.resolve(null),
+  commandTools: (): Promise<CommandTool[]> =>
+    isTauri() ? invoke<CommandTool[]>('command_tools') : Promise.resolve([]),
+  executeCommand: (input: {
+    tool: string;
+    argument?: string | null;
+    providerId?: string | null;
+    model?: string | null;
+    sessionId?: string | null;
+  }): Promise<CommandOutcome> =>
+    isTauri() ? invoke<CommandOutcome>('execute_command', input) : desktopOnly(),
+  /** Answers the oldest waiting command; null when the text is just a prompt. */
+  resolvePendingCommand: (approve: boolean): Promise<PendingCommand | null> =>
+    isTauri()
+      ? invoke<PendingCommand | null>('resolve_pending_command', { approve })
+      : desktopOnly(),
   saveProjectContext: (kind: 'context' | 'memory', content: string): Promise<ProjectContext> =>
     isTauri() ? invoke<ProjectContext>('save_project_context', { kind, content }) : desktopOnly(),
   rememberPreferences: (entries: string[]): Promise<ProjectContext & { added: number }> =>
@@ -444,6 +463,18 @@ export async function onProjectChanged(
   return isTauri()
     ? listen<{ name: string; root: string }>(EVENTS.projectChanged, ({ payload }) =>
         handler(payload),
+      )
+    : () => {};
+}
+
+/** The AI asked to run a command: the window has to ask the user. */
+export async function onCommandRequest(
+  handler: (request: { id: string; tool: string; description: string }) => void,
+): Promise<UnlistenFn> {
+  return isTauri()
+    ? listen<{ request: { id: string; tool: string; description: string } }>(
+        EVENTS.commandRequest,
+        ({ payload }) => handler(payload.request),
       )
     : () => {};
 }

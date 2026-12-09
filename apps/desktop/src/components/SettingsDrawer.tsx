@@ -17,13 +17,14 @@ import type {
   CliConnection,
   CredentialStatus,
   ProjectContext,
+  CommandTool,
   ProviderPreset,
   ProviderUsage,
   UpdateCheck,
 } from '../lib/types';
 
 export type SettingsTab =
-  'guide' | 'context' | 'providers' | 'credentials' | 'runtime' | 'diagnostics';
+  'guide' | 'context' | 'providers' | 'credentials' | 'runtime' | 'computer' | 'diagnostics';
 
 export interface SettingsDrawerProps {
   open: boolean;
@@ -181,6 +182,16 @@ export function SettingsDrawer({
   });
 
   const updateLabel = describeUpdate(update, checkingUpdate);
+  /** The closed list Rust will actually run; null while it is being read. */
+  const [commandTools, setCommandTools] = useState<CommandTool[] | null>(null);
+
+  useEffect(() => {
+    if (!open || tab !== 'computer') return;
+    void api
+      .commandTools()
+      .then(setCommandTools)
+      .catch(() => setCommandTools([]));
+  }, [open, tab]);
 
   const refreshUpdate = async () => {
     setCheckingUpdate(true);
@@ -489,6 +500,13 @@ export function SettingsDrawer({
           </button>
           <button
             type="button"
+            className={tab === 'computer' ? 'is-active' : ''}
+            onClick={() => onTab('computer')}
+          >
+            Computador
+          </button>
+          <button
+            type="button"
             className={tab === 'runtime' ? 'is-active' : ''}
             onClick={() => onTab('runtime')}
           >
@@ -503,6 +521,47 @@ export function SettingsDrawer({
           </button>
         </nav>
         {tab === 'diagnostics' ? <DiagnosticsPanel /> : null}
+        {tab === 'computer' ? (
+          <section className="drawer-section">
+            <div className="runtime-card project-permission-card">
+              <div>
+                <strong>Comandos no computador</strong>
+                <span className="mono chain-meta">quem autoriza é você, a cada pedido</span>
+                <span className="drawer-copy">
+                  A IA pode <strong>pedir</strong> para rodar um dos comandos abaixo no projeto
+                  aberto. Nada roda sozinho: cada pedido aparece na sua tela e no celular pareado
+                  com o comando exato, e só executa com um sim. Recusado, a IA continua só com os
+                  arquivos do projeto. Não existe shell livre — é esta lista fechada.
+                </span>
+              </div>
+            </div>
+            <div className="runtime-card">
+              <div>
+                <span className="mono eyebrow">COMANDOS DISPONÍVEIS</span>
+                <div className="computer-commands mono">
+                  {(commandTools ?? []).map((tool) => (
+                    <span key={`${tool.id}-${tool.commandLine ?? ''}`}>
+                      <strong>{tool.commandLine ?? tool.id}</strong>
+                      <span className="chain-meta">{tool.description}</span>
+                    </span>
+                  ))}
+                  {commandTools === null ? <span className="chain-meta">lendo…</span> : null}
+                  {commandTools !== null && commandTools.length === 0 ? (
+                    <span className="chain-meta">nenhum comando disponível nesta máquina</span>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+            <div className="runtime-note">
+              <span className="mono eyebrow">COMO O PEDIDO CHEGA</span>
+              <p className="drawer-copy">
+                Na janela, o campo de prompt vira a pergunta: escreva “s” para autorizar ou qualquer
+                outra coisa para recusar. No celular pareado surge um cartão com Autorizar e
+                Recusar. Se ninguém responder em 2 minutos, o comando não roda.
+              </p>
+            </div>
+          </section>
+        ) : null}
 
         <div className="drawer-body">
           {tab === 'context' ? (

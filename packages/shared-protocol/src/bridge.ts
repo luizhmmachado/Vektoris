@@ -211,6 +211,18 @@ export const bridgeCommandSchema = z.discriminatedUnion('type', [
       path: nonEmptyStringSchema,
     })
     .strict(),
+  /**
+   * The paired companion agrees (or not) to one command the AI asked for.
+   * Only the id is echoed: the desktop keeps what it will run, so a phone
+   * cannot swap a reviewed request for another one.
+   */
+  z
+    .object({
+      type: z.literal('answer_command'),
+      id: idSchema,
+      approved: z.boolean(),
+    })
+    .strict(),
   z
     .object({
       type: z.literal('pair'),
@@ -239,6 +251,32 @@ export const bridgeErrorSchema = z
 export type BridgeError = z.infer<typeof bridgeErrorSchema>;
 
 /**
+ * One tool the AI may ask to run on the user's computer. `commandLine` is null
+ * for the request tool itself, which only takes another tool plus argument.
+ */
+export const commandToolSchema = z
+  .object({
+    id: nonEmptyStringSchema,
+    description: nonEmptyStringSchema,
+    commandLine: nonEmptyStringSchema.nullish().transform((value) => value ?? null),
+  })
+  .strict();
+export type CommandTool = z.infer<typeof commandToolSchema>;
+
+export const commandRequestSchema = z
+  .object({
+    id: idSchema,
+    tool: nonEmptyStringSchema,
+    description: nonEmptyStringSchema,
+    providerId: nonEmptyStringSchema.optional(),
+    model: nonEmptyStringSchema.optional(),
+    sessionId: idSchema.optional(),
+    requestedAt: isoDateTimeSchema,
+  })
+  .strict();
+export type CommandRequest = z.infer<typeof commandRequestSchema>;
+
+/**
  * Desktop -> clients events.
  */
 export const bridgeEventSchema = z.discriminatedUnion('type', [
@@ -257,6 +295,10 @@ export const bridgeEventSchema = z.discriminatedUnion('type', [
        * mismatch instead of failing with a command it cannot parse.
        */
       desktopVersion: nonEmptyStringSchema.optional(),
+      /** Commands still waiting for an answer, so a reconnecting phone sees them. */
+      pendingCommands: z.array(commandRequestSchema).default([]),
+      /** The closed list of commands this computer runs. */
+      commands: z.array(commandToolSchema).default([]),
     })
     .strict(),
   z
@@ -338,6 +380,24 @@ export const bridgeEventSchema = z.discriminatedUnion('type', [
     .object({
       type: z.literal('handoff'),
       event: handoffEventSchema,
+    })
+    .strict(),
+  /**
+   * A command the AI wants to run on the user's computer. It runs only when a
+   * person answers yes; the phone shows the exact command line before that.
+   */
+  z
+    .object({
+      type: z.literal('command_requested'),
+      request: commandRequestSchema,
+    })
+    .strict(),
+  /** The request left the queue: answered here or elsewhere, or expired. */
+  z
+    .object({
+      type: z.literal('command_resolved'),
+      id: idSchema,
+      approved: z.boolean(),
     })
     .strict(),
   z

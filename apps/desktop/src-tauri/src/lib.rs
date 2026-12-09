@@ -2,6 +2,7 @@ mod bridge;
 mod chat;
 mod cloud;
 mod commands;
+mod consent;
 mod context;
 mod diagnostics;
 mod providers;
@@ -126,6 +127,9 @@ pub fn run() {
             commands::commit_changes,
             commands::save_app_preferences,
             commands::read_project_context,
+            commands::command_tools,
+            commands::execute_command,
+            commands::resolve_pending_command,
             commands::save_project_context,
             commands::remember_preferences,
             commands::save_bridge_preferences,

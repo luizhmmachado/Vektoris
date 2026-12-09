@@ -259,7 +259,6 @@ pub struct CommitCoAuthor {
     pub email: String,
 }
 
-
 #[tauri::command(rename_all = "camelCase")]
 pub fn undo_patch(
     app: AppHandle,
@@ -1253,7 +1252,70 @@ pub fn save_app_preferences(
     serde_json::to_value(saved).map_err(|error| error.to_string())
 }
 
-/// The two Markdown files that steer every prompt for this project.
+/// The tools the AI may ask to run on this machine, and what each one executes.
+#[tauri::command(rename_all = "camelCase")]
+pub fn command_tools() -> Vec<serde_json::Value> {
+    crate::consent::TOOLS
+        .iter()
+        .map(|tool| {
+            serde_json::json!({
+                "id": tool.id,
+                "description": tool.description,
+                "commandLine": crate::consent::command_line(tool.id, None),
+            })
+        })
+        .collect()
+}
+
+/// Runs one tool in the open project, and only after the user agrees: the
+/// prompt is already waiting in the window and on every paired phone, so this
+/// call answers itself once the user says yes.
+#[tauri::command(rename_all = "camelCase")]
+pub async fn execute_command(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tool: String,
+    argument: Option<String>,
+    provider_id: Option<String>,
+    model: Option<String>,
+    session_id: Option<String>,
+) -> Result<crate::consent::CommandOutcome, String> {
+    let shared = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        tauri::async_runtime::block_on(crate::consent::execute(
+            &app,
+            &shared,
+            tool,
+            argument,
+            provider_id,
+            model,
+            session_id,
+        ))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// What the user typed in the window while a command was waiting. `None` when
+/// nothing was pending, so the text is then just the next prompt.
+#[tauri::command(rename_all = "camelCase")]
+pub fn resolve_pending_command(
+    state: State<'_, AppState>,
+    approve: bool,
+) -> Result<Option<String>, String> {
+    let hub = &state.inner.bridge;
+    // Oldest first: requests are answered in the order they were made.
+    let mut pending = crate::consent::pending(hub);
+    pending.sort_by(|left, right| left.requested_at.cmp(&right.requested_at));
+    let Some(oldest) = pending.first() else {
+        return Ok(None);
+    };
+    if !crate::consent::answer(hub, &oldest.id, approve) {
+        return Ok(None);
+    }
+    Ok(Some(oldest.description.clone()))
+}
+
 #[tauri::command(rename_all = "camelCase")]
 pub fn read_project_context(
     state: State<'_, AppState>,

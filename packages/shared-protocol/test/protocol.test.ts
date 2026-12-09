@@ -469,4 +469,49 @@ describe('conversation bridge protocol', () => {
     if (event.type !== 'server_hello') throw new Error('unexpected event');
     expect(event.desktopVersion).toBe('1.2.0');
   });
+
+  it('carries a command request to the phone, with the exact command line', () => {
+    const event = bridgeEventSchema.parse({
+      type: 'command_requested',
+      request: {
+        id: 'cmd_1',
+        tool: 'pnpm_test',
+        description: 'pnpm test no projeto aberto\n(pnpm test)',
+        sessionId: 'session_1',
+        requestedAt: now,
+      },
+    });
+    if (event.type !== 'command_requested') throw new Error('unexpected event');
+    // The command line travels inside the description: the phone shows what runs.
+    expect(event.request.description).toContain('pnpm test');
+    expect(event.request.requestedAt).toBe(now);
+  });
+
+  it('answers a command by id only, so a phone cannot swap what runs', () => {
+    expect(
+      bridgeCommandSchema.safeParse({
+        type: 'answer_command',
+        id: 'cmd_1',
+        approved: true,
+        tool: 'pnpm_test',
+      }).success,
+    ).toBe(false);
+    expect(
+      bridgeCommandSchema.parse({ type: 'answer_command', id: 'cmd_1', approved: false }),
+    ).toEqual({ type: 'answer_command', id: 'cmd_1', approved: false });
+  });
+
+  it('keeps server_hello backward compatible when commands are absent', () => {
+    const event = bridgeEventSchema.parse({
+      type: 'server_hello',
+      protocolVersion: 1,
+      workspaceName: 'workspace',
+      serverTime: now,
+      providers: [],
+      pendingPatches: [],
+    });
+    if (event.type !== 'server_hello') throw new Error('unexpected event');
+    expect(event.pendingCommands).toEqual([]);
+    expect(event.commands).toEqual([]);
+  });
 });

@@ -25,6 +25,7 @@ import {
   pairingPayloadSchema,
   type BridgeCommand,
   type BridgeEvent,
+  type CommandRequest,
   type PairingPayload,
   type PendingPatch,
   type PatchSummary,
@@ -231,6 +232,8 @@ export default function App() {
   const [renameDraft, setRenameDraft] = useState('');
   const [chat, setChat] = useState<ChatSessionDetail | null>(null);
   const [sending, setSending] = useState(false);
+  /** A command the desktop's AI wants to run, waiting for a person to agree. */
+  const [pendingCommand, setPendingCommand] = useState<CommandRequest | null>(null);
   const [keyboardVisible, setKeyboardVisible] = useState(false);
   const [restoring, setRestoring] = useState(true);
   const [connecting, setConnecting] = useState(false);
@@ -346,6 +349,9 @@ export default function App() {
       setDesktopVersion(event.desktopVersion ?? null);
       setPatches(event.pendingPatches);
       setSessions(event.sessions);
+      // A request made while this phone was away is still shown on arrival.
+      const first = event.pendingCommands?.[0];
+      if (first) setPendingCommand(first);
       const preferred =
         chatRef.current && event.sessions.some((item) => item.id === chatRef.current?.id)
           ? chatRef.current.id
@@ -456,6 +462,15 @@ export default function App() {
     }
     if (event.type === 'timeline_append') addFeed(event.entry.message);
     if (event.type === 'agent_status') addFeed(`${event.status}: ${event.detail ?? ''}`);
+    if (event.type === 'command_requested') {
+      setPendingCommand(event.request);
+      addFeed(`O desktop pediu autorização: ${event.request.description.split('\n')[0]}`);
+    }
+    if (event.type === 'command_resolved') {
+      // Someone answered — this phone, another one, or the window: the card
+      // must not linger as if it were still waiting.
+      setPendingCommand((current) => (current?.id === event.id ? null : current));
+    }
     if (event.type === 'error') {
       setSending(false);
       addFeed(`Erro: ${event.error.message}`);
@@ -1061,6 +1076,44 @@ export default function App() {
       ) : null}
       {connected || chat ? (
         <>
+          {pendingCommand ? (
+            <View style={[styles.card, styles.commandCard]}>
+              <Text style={styles.section}>Autorizar comando no desktop?</Text>
+              <Text style={styles.text}>{pendingCommand.description}</Text>
+              <Text style={styles.muted}>
+                Isto roda no computador com o Vektoris aberto, no projeto aberto. Só autorize se foi
+                você quem pediu — a IA não pode rodar nada sem este sim.
+              </Text>
+              <View style={styles.patchActions}>
+                <Pressable
+                  disabled={!connected}
+                  onPress={() => {
+                    sendBridgeCommand({
+                      type: 'answer_command',
+                      id: pendingCommand.id,
+                      approved: false,
+                    });
+                    setPendingCommand(null);
+                  }}
+                >
+                  <Text style={styles.deny}>Recusar</Text>
+                </Pressable>
+                <Pressable
+                  disabled={!connected}
+                  onPress={() => {
+                    sendBridgeCommand({
+                      type: 'answer_command',
+                      id: pendingCommand.id,
+                      approved: true,
+                    });
+                    setPendingCommand(null);
+                  }}
+                >
+                  <Text style={styles.approve}>Autorizar</Text>
+                </Pressable>
+              </View>
+            </View>
+          ) : null}
           <View style={styles.card}>
             <View style={chatStyles.chatHeader}>
               <Text style={styles.section}>Conversa</Text>
@@ -1466,6 +1519,7 @@ const styles = StyleSheet.create({
   webNoticeText: { color: colors.muted, fontSize: 12, lineHeight: 18 },
   // Same box as the site notice, tinted amber: it reports a problem, not news.
   versionNotice: { borderColor: colors.amber, marginBottom: 10 },
+  commandCard: { borderColor: colors.amber },
   noticeActions: { flexDirection: 'row', gap: 16, marginTop: 8 },
   noticeLink: { paddingVertical: 2 },
   noticeLinkText: { color: colors.accent, fontWeight: '600', fontSize: 12 },

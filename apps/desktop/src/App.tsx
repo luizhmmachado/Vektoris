@@ -22,6 +22,7 @@ import {
   onChatOpen,
   onChatSessions,
   onCliHandoff,
+  onCommandRequest,
   onPatches,
   onProcessExit,
   onProjectChanged,
@@ -183,6 +184,12 @@ export function App() {
   const creatingSessionRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const sendRef = useRef<(prompt: string, sessionId?: string) => void>(() => undefined);
+  /** A command the AI asked for, waiting for this window or a paired phone. */
+  const [commandRequest, setCommandRequest] = useState<{
+    id: string;
+    tool: string;
+    description: string;
+  } | null>(null);
   const providerNamesRef = useRef<Record<string, string>>({});
 
   const loadSession = useCallback(async (sessionId: string) => {
@@ -419,6 +426,18 @@ export function App() {
           setCommand(event.prompt);
         }
         setToast({ kind: 'info', message: 'Prompt recebido do celular pela rede local' });
+      }),
+      () => undefined,
+    );
+
+    register(
+      onCommandRequest((request) => {
+        setCommandRequest({ id: request.id, tool: request.tool, description: request.description });
+        setCommand('');
+        setToast({
+          kind: 'info',
+          message: 'A IA pediu permissão para rodar um comando neste computador.',
+        });
       }),
       () => undefined,
     );
@@ -851,6 +870,8 @@ export function App() {
       setCommand('');
       // Read per prompt, not per launch: the user edits these files while chatting.
       const context = await api.readProjectContext().catch(() => null);
+      // Read per prompt too: the list is what this build can actually run.
+      const commandTools = await api.commandTools().catch(() => []);
       const sessionId = target.id;
       const runOnce = () =>
         runAgentTask(payload, {
@@ -858,6 +879,7 @@ export function App() {
           prompt,
           history,
           projectContext: projectContextBlock(context),
+          commandTools,
           rememberPreference: async (entry) => {
             const saved = await api.rememberPreferences([entry]);
             if (saved.added > 0) setProjectContext(saved);
@@ -926,6 +948,27 @@ export function App() {
   const handleSendCommand = () => {
     const prompt = command.trim();
     if (!prompt) {
+      return;
+    }
+    // While a command waits for an answer, the box answers it: "s" runs it,
+    // anything else refuses and becomes the next prompt, so nothing is lost.
+    if (commandRequest) {
+      const decision = prompt.toLowerCase();
+      const approve = ['s', 'sim', 'y', 'yes', 'roda', 'autorizo'].includes(decision);
+      const request = commandRequest;
+      setCommandRequest(null);
+      setCommand('');
+      void api.resolvePendingCommand(approve).then((answered) => {
+        setToast({
+          kind: 'info',
+          message: !answered
+            ? 'Esse pedido já foi respondido em outro lugar.'
+            : approve
+              ? `Autorizado: ${request.description.split('\n')[0]}`
+              : 'Comando recusado',
+        });
+        if (!approve) setCommand(prompt);
+      });
       return;
     }
     if (running && processId) {
@@ -1096,6 +1139,11 @@ export function App() {
               onModeChange={setMode}
               onSend={handleSendCommand}
               onCancel={handleCancel}
+              {...(commandRequest
+                ? {
+                    placeholder: `${commandRequest.tool}: ${commandRequest.description.split('\n')[0]} — escreva “s” para autorizar, ou mandar outra coisa para recusar`,
+                  }
+                : {})}
             />
           </div>
 

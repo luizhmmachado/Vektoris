@@ -348,6 +348,32 @@ export interface UpdateCheck {
   publishedAt?: string | null;
 }
 
+/** A tool the AI may ask to run on this computer, one command each. */
+export interface CommandTool {
+  id: string;
+  description: string;
+  commandLine: string | null;
+}
+
+/** A command waiting for the user to agree. */
+export interface PendingCommand {
+  id: string;
+  tool: string;
+  description: string;
+  providerId?: string | null;
+  model?: string | null;
+  sessionId?: string | null;
+  requestedAt: string;
+}
+
+/** What the command printed, or why nothing ran. */
+export interface CommandOutcome {
+  tool: string;
+  approved: boolean;
+  exitCode?: number | null;
+  output: string;
+}
+
 export interface CloudFetchRequest {
   requestId: string;
   providerId: string;

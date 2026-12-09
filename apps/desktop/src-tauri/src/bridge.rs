@@ -2,6 +2,7 @@
 //! `packages/shared-protocol/src/bridge.ts` and stays JSON based so a future
 //! cloud relay can reuse the same commands and events.
 
+use std::collections::HashMap;
 use std::fs;
 use std::net::{IpAddr, UdpSocket};
 use std::path::{Path, PathBuf};
@@ -160,6 +161,10 @@ pub struct BridgeHub {
     pub pairing: Arc<RwLock<Option<PairingResponse>>>,
     pub connected_clients: Arc<AtomicUsize>,
     pub server: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    /// Commands the AI asked for and nobody has answered yet, by id.
+    pub commands: Arc<Mutex<HashMap<String, crate::consent::PendingCommand>>>,
+    /// Answers that arrived while the waiting side was not looking, by id.
+    pub command_answers: Arc<Mutex<HashMap<String, bool>>>,
 }
 
 impl BridgeHub {
@@ -171,6 +176,8 @@ impl BridgeHub {
             pairing: Arc::new(RwLock::new(None)),
             connected_clients: Arc::new(AtomicUsize::new(0)),
             server: Arc::new(Mutex::new(None)),
+            commands: Arc::new(Mutex::new(HashMap::new())),
+            command_answers: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -621,6 +628,11 @@ async fn websocket_endpoint(
         return (StatusCode::UNAUTHORIZED, "invalid session token").into_response();
     }
     context.attempts.clear();
+    // A paired companion takes over the questions still open: a request made
+    // while no phone was around is not lost, it shows up on the one that joins.
+    context
+        .hub
+        .publish(crate::consent::pending_event(&context.hub));
     ws.on_upgrade(move |socket| websocket_session(socket, context))
         .into_response()
 }
@@ -875,6 +887,31 @@ async fn handle_command(context: &ServerContext, socket: &mut WebSocket, raw: &s
             crate::chat::emit_sessions(&context.app, &context.state);
             context.hub.publish(chat_sessions_event(&context.state));
         }
+        // The paired companion is what authorises a command on this machine:
+        // it cannot type a path that the desktop would then run unseen.
+        "answer_command" => {
+            let (Some(id), Some(approved)) = (
+                command.get("id").and_then(Value::as_str),
+                command.get("approved").and_then(Value::as_bool),
+            ) else {
+                return send_error(
+                    socket,
+                    None,
+                    "invalid_command",
+                    "id and approved are required",
+                )
+                .await;
+            };
+            if !crate::consent::answer(&context.hub, id, approved) {
+                return send_error(
+                    socket,
+                    None,
+                    "command_not_pending",
+                    "Esse pedido já foi respondido ou expirou.",
+                )
+                .await;
+            }
+        }
         "request_projects" => {
             let event = project_event(&context.state);
             let _ = socket.send(Message::Text(event.to_string().into())).await;
@@ -1083,7 +1120,9 @@ fn hello_event(state: &AppState) -> Value {
         "type": "server_hello", "protocolVersion": PROTOCOL_VERSION,
         "workspaceName": workspace.as_ref().map(|value| value.name.clone()).unwrap_or_else(|| "Vektoris".to_string()),
         "serverTime": now(), "providers": [], "pendingPatches": patches, "sessions": sessions,
-        "desktopVersion": desktop_version
+        "desktopVersion": desktop_version,
+        "pendingCommands": crate::consent::pending(&state.inner.bridge),
+        "commands": crate::consent::TOOLS.iter().map(|tool| json!({ "id": tool.id, "description": tool.description })).collect::<Vec<_>>()
     })
 }
 

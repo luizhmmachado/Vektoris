@@ -21,6 +21,7 @@ import { waitForCooldown } from './resume';
 import type {
   BootstrapPayload,
   ChatMessage as StoredChatMessage,
+  CommandTool,
   ProviderHealthRecord,
   ProviderPreset,
 } from './types';
@@ -336,6 +337,11 @@ export interface AgentLabel {
 
 export interface AgentRunOptions {
   sessionId: string;
+  /**
+   * The commands this computer lets the AI ask for, as advertised by Rust.
+   * Empty means the agent gets no `run_command` tool at all.
+   */
+  commandTools?: CommandTool[];
   /** `context.md` and `memory.md` rendered by `projectContextBlock`. */
   projectContext?: string;
   /** Adds one entry to the memory file when the user states a new rule. */
@@ -543,6 +549,16 @@ async function executeAgentTask(
         'Be concise and concrete. The conversation history is persisted and shared across providers.',
         'If you have workspace tools, inspect real files before proposing changes and call propose_file_edit with a complete unified diff. Never claim an edit was applied.',
         'If you are a CLI coding agent running in the disposable shadow worktree, use your own tools to edit files directly; Vektoris captures your diff for review.',
+        // Commands run on the person's own machine, so the rules are theirs to set.
+        ...(options.commandTools?.length
+          ? [
+              'You may ask to run one command at a time with run_command. The user is asked first and the request fails when it is refused or nobody answers: never ask again in the same turn, and keep working from the files alone.',
+              `Available commands:\n${options.commandTools
+                .filter((tool) => tool.id !== 'run_command')
+                .map((tool) => `- ${tool.id}: ${tool.description}`)
+                .join('\n')}`,
+            ]
+          : []),
         `Workspace: ${payload.workspace.name} (${payload.workspace.root || 'no workspace selected'})`,
         // The user's own briefing and remembered rules, when the project has them.
         ...(options.projectContext ? [options.projectContext] : []),
@@ -629,6 +645,34 @@ async function executeAgentTask(
     },
   });
 
+  // Only offered when this computer has a closed list of commands to run.
+  const requestTools = options.commandTools?.length
+    ? [
+        ...tools,
+        {
+          name: 'run_command',
+          description:
+            "Run one read-only command on the user's computer (git status, tests, typecheck). " +
+            'The user is asked first and can refuse; if they do, continue without it.',
+          parameters: {
+            type: 'object',
+            properties: {
+              tool: {
+                type: 'string',
+                description: `One of: ${options.commandTools.map((tool) => tool.id).join(', ')}.`,
+              },
+              argument: {
+                type: 'string',
+                description: 'Only for pnpm_script: the script name from package.json.',
+              },
+            },
+            required: ['tool'],
+            additionalProperties: false,
+          },
+        },
+      ]
+    : tools;
+
   for (let iteration = 0; iteration < MAX_TOOL_ITERATIONS; iteration += 1) {
     const result = await orchestrator
       .run(
@@ -645,7 +689,7 @@ async function executeAgentTask(
           },
           stagedPatches,
           modelByProvider,
-          request: { tools, maxTokens: 8_192 },
+          request: { tools: requestTools, maxTokens: 8_192 },
         },
         {
           ...(options.signal === undefined ? {} : { signal: options.signal }),
@@ -754,6 +798,18 @@ async function executeAgentTask(
             stagedPatchIds: staged.map((patch) => patch.id),
             status: 'pending_review',
           });
+        } else if (call.name === 'run_command') {
+          // The window asks the user (or a paired phone answers) before this
+          // returns, so the AI only ever sees text that was authorised.
+          output = JSON.stringify(
+            await api.executeCommand({
+              tool: typeof args.tool === 'string' ? args.tool : '',
+              argument: typeof args.argument === 'string' ? args.argument : null,
+              providerId: result.providerId,
+              model: result.completion.model,
+              sessionId: options.sessionId,
+            }),
+          );
         } else {
           output = `Unknown tool: ${call.name}`;
         }

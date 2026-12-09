@@ -10,6 +10,8 @@ interface CommandBarProps {
   onModeChange: (mode: 'auto' | 'pinned') => void;
   onSend: () => void;
   onCancel: () => void;
+  /** Replaces the default prompt hint, e.g. while a command waits for an answer. */
+  placeholder?: string;
 }
 
 function sessionLabel(sessionId: string): string {
@@ -28,6 +30,7 @@ export function CommandBar({
   onModeChange,
   onSend,
   onCancel,
+  placeholder,
 }: CommandBarProps) {
   const handleChange = (event: ChangeEvent<HTMLInputElement>) => onChange(event.target.value);
 
@@ -60,7 +63,7 @@ export function CommandBar({
         <input
           type="text"
           value={value}
-          placeholder="Descreva o próximo ajuste…"
+          placeholder={placeholder ?? 'Descreva o próximo ajuste…'}
           onChange={handleChange}
           aria-label="Prompt para a IA"
         />

@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../lib/api';
+import { DiagnosticsPanel } from './DiagnosticsPanel';
+import { UsageSummary } from './UsageSummary';
+import type { UsageRow } from '../lib/usage-export';
 import {
   CUSTOM_PROVIDER_EXAMPLES,
   CUSTOM_PROVIDER_TIPS,
@@ -18,7 +21,8 @@ import type {
   ProviderUsage,
 } from '../lib/types';
 
-export type SettingsTab = 'guide' | 'context' | 'providers' | 'credentials' | 'runtime';
+export type SettingsTab =
+  'guide' | 'context' | 'providers' | 'credentials' | 'runtime' | 'diagnostics';
 
 export interface SettingsDrawerProps {
   open: boolean;
@@ -49,6 +53,9 @@ export interface SettingsDrawerProps {
   onRefreshUsage: () => void;
   vaultPath?: string;
   backupPath?: string;
+  /** What each provider did in the last week; see lib/usage-export. */
+  usageRows: UsageRow[];
+  preferences: AppPreferences;
 }
 
 function formatShare(percent: number): string {
@@ -123,6 +130,8 @@ export function SettingsDrawer({
   onRefreshUsage,
   vaultPath,
   backupPath,
+  usageRows,
+  preferences: savedPreferences,
 }: SettingsDrawerProps) {
   const [draft, setDraft] = useState<ChainConfig>(chain);
   const [secrets, setSecrets] = useState<Record<string, string>>({});
@@ -426,7 +435,15 @@ export function SettingsDrawer({
           >
             Runtime
           </button>
+          <button
+            type="button"
+            className={tab === 'diagnostics' ? 'is-active' : ''}
+            onClick={() => onTab('diagnostics')}
+          >
+            Diagnóstico
+          </button>
         </nav>
+        {tab === 'diagnostics' ? <DiagnosticsPanel /> : null}
 
         <div className="drawer-body">
           {tab === 'context' ? (
@@ -1113,6 +1130,9 @@ export function SettingsDrawer({
                   {usageRefreshing ? 'Atualizando…' : 'Atualizar uso'}
                 </button>
               </div>
+              {usageRows.length ? (
+                <UsageSummary rows={usageRows} preferences={savedPreferences} />
+              ) : null}
               <div className="credential-list">
                 {providers
                   .filter((provider) => provider.requiresApiKey)

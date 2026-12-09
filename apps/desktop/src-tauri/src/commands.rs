@@ -1450,6 +1450,30 @@ pub fn export_credentials(state: State<'_, AppState>) -> Result<String, String> 
     Ok(path.display().to_string())
 }
 
+/// Writes a usage report built by the UI and returns its path. No secret ever
+/// reaches this file: the body is what the drawer already shows.
+#[tauri::command(rename_all = "camelCase")]
+pub fn export_usage_report(
+    state: State<'_, AppState>,
+    body: String,
+    format: String,
+) -> Result<String, String> {
+    if body.len() > 1_000_000 {
+        return Err("the report is too large".to_string());
+    }
+    let extension = match format.as_str() {
+        "csv" => "csv",
+        "md" => "md",
+        other => return Err(format!("unsupported export format: {other}")),
+    };
+    let dir = state.inner.data_dir.join("exports");
+    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let stamp = now().replace([':', '.'], "-");
+    let path = dir.join(format!("vektoris-uso-{stamp}.{extension}"));
+    std::fs::write(&path, format!("{body}\n")).map_err(|error| error.to_string())?;
+    Ok(path.display().to_string())
+}
+
 /// Merges a backup file back into the vault (existing keys win).
 #[tauri::command(rename_all = "camelCase")]
 pub fn import_credentials(

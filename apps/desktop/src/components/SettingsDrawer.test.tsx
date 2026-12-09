@@ -75,6 +75,7 @@ function render(
   extras: {
     cliConnections?: SettingsDrawerProps['cliConnections'];
     usage?: SettingsDrawerProps['usage'];
+    usageRows?: SettingsDrawerProps['usageRows'];
     vaultPath?: string;
     backupPath?: string;
   } = {},
@@ -102,6 +103,8 @@ function render(
       onRefreshUsage={vi.fn()}
       vaultPath={extras.vaultPath}
       backupPath={extras.backupPath}
+      usageRows={extras.usageRows ?? []}
+      preferences={{ learnPreferences: true, commitCoAuthors: true }}
     />,
   );
 }

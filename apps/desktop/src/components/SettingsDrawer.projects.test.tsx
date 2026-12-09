@@ -37,6 +37,8 @@ function props(): SettingsDrawerProps {
     usage: [],
     usageRefreshing: false,
     onRefreshUsage: vi.fn(),
+    usageRows: [],
+    preferences: { learnPreferences: true, commitCoAuthors: true },
   };
 }
 

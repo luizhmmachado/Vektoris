@@ -26,6 +26,7 @@ import type {
   PatchRecord,
   ProcessExitEvent,
   ProjectContext,
+  DiagnosticCheck,
   ProviderHealthRecord,
   ProviderUsage,
   TaskView,
@@ -278,6 +279,19 @@ export const api = {
       ? invoke<void>('save_provider_health', { records })
       : previewMode()
         ? previewNull()
+        : desktopOnly(),
+  /** Writes an export next to the other Vektoris data and returns its path. */
+  exportUsageReport: (body: string, format: 'csv' | 'md') =>
+    isTauri()
+      ? invoke<string>('export_usage_report', { body, format })
+      : previewMode()
+        ? Promise.resolve('/tmp/vektoris-uso.csv')
+        : desktopOnly(),
+  runDiagnostics: () =>
+    isTauri()
+      ? invoke<DiagnosticCheck[]>('run_diagnostics')
+      : previewMode()
+        ? Promise.resolve<DiagnosticCheck[]>([])
         : desktopOnly(),
   runCliAgent: (providerId: string, args: string[], runId: string, usageFile?: boolean) =>
     isTauri()

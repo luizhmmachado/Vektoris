@@ -1341,6 +1341,130 @@ kbd {
   color: var(--del-text);
 }
 
+.usage-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 14px 0 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 12px);
+}
+
+.usage-summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.usage-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+}
+
+.usage-table th {
+  text-align: left;
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  opacity: 0.6;
+  padding-bottom: 4px;
+}
+
+.usage-table td {
+  padding: 3px 0;
+  border-top: 1px solid var(--border);
+}
+
+.usage-table td.usage-ok {
+  color: var(--success, #3ecf8e);
+}
+.usage-table td.usage-warn {
+  color: var(--warning, #f0b429);
+}
+.usage-table td.usage-low {
+  color: var(--destructive, #ff6b6b);
+}
+
+.usage-free {
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  font-size: 9px;
+  text-transform: uppercase;
+}
+
+.usage-saved {
+  font-size: 10px;
+  opacity: 0.7;
+  word-break: break-all;
+}
+
+.diagnostics-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 12px 0;
+  list-style: none;
+  padding: 0;
+}
+
+.diagnostic {
+  display: grid;
+  grid-template-columns: 18px auto 1fr auto;
+  align-items: baseline;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.diagnostic-icon {
+  font-size: 11px;
+  text-align: center;
+}
+
+.diagnostic-label {
+  font-weight: 600;
+}
+
+.diagnostic-detail {
+  font-size: 11px;
+  opacity: 0.75;
+  word-break: break-word;
+}
+
+.diagnostic-status {
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.diagnostic-ok .diagnostic-icon,
+.diagnostic-ok .diagnostic-status {
+  color: var(--success, #3ecf8e);
+}
+
+.diagnostic-warn .diagnostic-icon,
+.diagnostic-warn .diagnostic-status {
+  color: var(--warning, #f0b429);
+}
+
+.diagnostic-fail .diagnostic-icon,
+.diagnostic-fail .diagnostic-status {
+  color: var(--destructive, #ff6b6b);
+}
+
+.diagnostic-report {
+  min-height: 90px;
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+}
+
 .status-wait {
   color: var(--warning, #f0b429);
   max-width: 46ch;

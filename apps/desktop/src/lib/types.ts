@@ -178,6 +178,15 @@ export interface ProviderUsageWindow {
   resetsInSeconds?: number;
 }
 
+export type DiagnosticStatus = 'ok' | 'warn' | 'fail' | 'info';
+
+export interface DiagnosticCheck {
+  id: string;
+  label: string;
+  status: DiagnosticStatus;
+  detail: string;
+}
+
 export interface ProviderUsage {
   providerId: string;
   account: string;

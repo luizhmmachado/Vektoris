@@ -3,6 +3,7 @@ mod chat;
 mod cloud;
 mod commands;
 mod context;
+mod diagnostics;
 mod providers;
 mod runtime_status;
 mod state;
@@ -69,8 +70,10 @@ pub fn run() {
             commands::delete_credential,
             commands::credentials_backup_path,
             commands::export_credentials,
+            commands::export_usage_report,
             commands::import_credentials,
             commands::open_data_dir,
+            diagnostics::run_diagnostics,
             runtime_status::cli_connections,
             runtime_status::provider_usage,
             cloud::cloud_fetch,

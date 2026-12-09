@@ -40,6 +40,7 @@ import {
 import { runAgentTask } from './lib/cloud';
 import { projectContextBlock } from './lib/context';
 import { describeWait } from './lib/resume';
+import { summarizeUsage } from './lib/usage-export';
 import { notifyAssistantComplete } from './lib/notifications';
 import type {
   AppPreferences,
@@ -54,6 +55,9 @@ import type {
   ProviderUsage,
   ToastEvent,
 } from './lib/types';
+
+/// How many stored transcripts the weekly usage report reads at most.
+const MAX_TRANSCRIPTS = 25;
 
 function toSummary(detail: ChatSessionDetail): ChatSessionSummary {
   return {
@@ -166,6 +170,12 @@ export function App() {
   const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [session, setSession] = useState<ChatSessionDetail | null>(null);
+  // Every stored transcript feeds the weekly report in the settings drawer.
+  const [transcripts, setTranscripts] = useState<ChatSessionDetail[]>([]);
+  const usageRows = useMemo(
+    () => (payload ? summarizeUsage({ payload, usage, sessions: transcripts }) : []),
+    [payload, usage, transcripts],
+  );
   const [streaming, setStreaming] = useState<{ text: string; providerId: string } | null>(null);
   // The review screen is the default surface (Figma frame); the conversation opens
   // on demand and closes back into review.
@@ -264,6 +274,17 @@ export function App() {
       .getChatSession(activeSessionId)
       .then((detail) => {
         if (!cancelled) setSession(detail);
+      })
+      .catch(() => undefined);
+    void api
+      .listChatSessions()
+      .then(async (all) => {
+        const details = await Promise.all(
+          all
+            .slice(0, MAX_TRANSCRIPTS)
+            .map((item) => api.getChatSession(item.id).catch(() => null)),
+        );
+        if (!cancelled) setTranscripts(details.filter((item) => item !== null));
       })
       .catch(() => undefined);
     return () => {
@@ -1152,6 +1173,8 @@ export function App() {
         usageRefreshing={usageRefreshing}
         vaultPath={payload?.vaultPath}
         backupPath={payload?.credentialsBackupPath}
+        usageRows={usageRows}
+        preferences={preferences}
         onRefreshUsage={() => {
           void refreshConnections();
           void refreshUsage();

@@ -21,7 +21,8 @@ pub fn public_key() -> Option<String> {
 pub struct UpdateCheck {
     /// Version of the running build, so the phone can compare it with its own.
     pub current_version: String,
-    /// False when the build has no update endpoint (development builds).
+    /// False when this build could not verify an update even if it found one:
+    /// no endpoint, or no public key compiled in (development builds).
     pub configured: bool,
     pub available: bool,
     pub version: Option<String>,
@@ -45,6 +46,11 @@ fn offline(current: String) -> UpdateCheck {
 #[tauri::command(rename_all = "camelCase")]
 pub async fn check_for_update(app: AppHandle) -> Result<UpdateCheck, String> {
     let current = app.package_info().version.to_string();
+    // Reporting an update this build cannot verify would only offer the user a
+    // download that fails at the last step, so a keyless build says so instead.
+    if public_key().is_none() {
+        return Ok(offline(current));
+    }
     let updater = match app.updater() {
         Ok(updater) => updater,
         // Only reachable when `plugins.updater` is missing from the config.

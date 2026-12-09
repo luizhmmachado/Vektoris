@@ -96,6 +96,19 @@ export const chatSessionSummarySchema = z
 
 export type ChatSessionSummary = z.infer<typeof chatSessionSummarySchema>;
 
+/**
+ * A project the desktop can open. Only `name` and `path` travel: the phone never
+ * learns anything else about the machine, and the desktop decides what is allowed.
+ */
+export const projectSummarySchema = z
+  .object({
+    name: nonEmptyStringSchema,
+    path: nonEmptyStringSchema,
+  })
+  .strict();
+
+export type ProjectSummary = z.infer<typeof projectSummarySchema>;
+
 export const chatSessionDetailSchema = chatSessionSummarySchema
   .extend({ messages: z.array(sessionChatMessageSchema) })
   .strict();
@@ -167,6 +180,35 @@ export const bridgeCommandSchema = z.discriminatedUnion('type', [
   z
     .object({
       type: z.literal('new_chat_session'),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('delete_chat_session'),
+      sessionId: idSchema,
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('rename_chat_session'),
+      sessionId: idSchema,
+      title: nonEmptyStringSchema.max(120),
+    })
+    .strict(),
+  /** Asks for the current project plus the desktop's recent list. */
+  z
+    .object({
+      type: z.literal('request_projects'),
+    })
+    .strict(),
+  /**
+   * Switches the project the desktop has open. The desktop validates the path:
+   * only recent projects are accepted unless the user enabled free switching.
+   */
+  z
+    .object({
+      type: z.literal('open_project'),
+      path: nonEmptyStringSchema,
     })
     .strict(),
   z
@@ -258,6 +300,26 @@ export const bridgeEventSchema = z.discriminatedUnion('type', [
       type: z.literal('chat_message'),
       sessionId: idSchema,
       message: sessionChatMessageSchema,
+    })
+    .strict(),
+  /**
+   * The conversation list changed somewhere else (another phone, the desktop
+   * or a project switch). Clients re-render the strip and keep the open chat
+   * when it still exists.
+   */
+  z
+    .object({
+      type: z.literal('chat_sessions'),
+      sessions: z.array(chatSessionSummarySchema),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('projects'),
+      current: projectSummarySchema.nullable(),
+      recents: z.array(projectSummarySchema),
+      /** True when the desktop lets the phone open any folder. */
+      allowAnyPath: z.boolean().default(false),
     })
     .strict(),
   z

@@ -392,6 +392,54 @@ describe('conversation bridge protocol', () => {
     });
   });
 
+  it('accepts renaming and deleting chats from the phone', () => {
+    expect(
+      bridgeCommandSchema.parse({
+        type: 'rename_chat_session',
+        sessionId: 'session_1',
+        title: 'Corrigir o login',
+      }),
+    ).toEqual({ type: 'rename_chat_session', sessionId: 'session_1', title: 'Corrigir o login' });
+    expect(
+      bridgeCommandSchema.parse({ type: 'delete_chat_session', sessionId: 'session_1' }),
+    ).toEqual({ type: 'delete_chat_session', sessionId: 'session_1' });
+    expect(() =>
+      bridgeCommandSchema.parse({ type: 'rename_chat_session', sessionId: 'session_1', title: '' }),
+    ).toThrow();
+    expect(() =>
+      bridgeCommandSchema.parse({
+        type: 'rename_chat_session',
+        sessionId: 'session_1',
+        title: 'x'.repeat(121),
+      }),
+    ).toThrow();
+  });
+
+  it('broadcasts the chat list on its own so every client stays in sync', () => {
+    const event = bridgeEventSchema.parse({ type: 'chat_sessions', sessions: [session] });
+    if (event.type !== 'chat_sessions') throw new Error('unexpected event');
+    expect(event.sessions[0]?.id).toBe('session_1');
+  });
+
+  it('describes the active project and which folders the phone may open', () => {
+    expect(bridgeCommandSchema.parse({ type: 'request_projects' })).toEqual({
+      type: 'request_projects',
+    });
+    expect(bridgeCommandSchema.parse({ type: 'open_project', path: '/repo/other' })).toEqual({
+      type: 'open_project',
+      path: '/repo/other',
+    });
+    const event = bridgeEventSchema.parse({
+      type: 'projects',
+      current: { name: 'repo', path: '/repo' },
+      recents: [{ name: 'other', path: '/repo/other' }],
+    });
+    if (event.type !== 'projects') throw new Error('unexpected event');
+    // Omitted by an older desktop: the phone must stay in the safe, limited mode.
+    expect(event.allowAnyPath).toBe(false);
+    expect(event.recents.map((item) => item.name)).toEqual(['other']);
+  });
+
   it('keeps server_hello backward compatible when sessions are absent', () => {
     const event = bridgeEventSchema.parse({
       type: 'server_hello',

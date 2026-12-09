@@ -437,6 +437,16 @@ mod tests {
         assert_eq!(recorded, Some(true));
     }
 
+    #[tokio::test]
+    async fn an_answer_from_the_other_side_wakes_the_waiter() {
+        let hub = BridgeHub::new();
+        let asked = request(&hub, "git_log", None, None, None, None).expect("git log exists");
+        // The waiting side and the answering side run at the same time: the
+        // phone may answer before the desktop even starts to wait.
+        assert!(answer(&hub, &asked.id, true));
+        assert_eq!(wait_for_answer(&hub, &asked.id).await, Some(true));
+    }
+
     #[test]
     fn missing_program_is_reported_not_panicking() {
         let outcome = run("git_status", None, &std::env::temp_dir());

@@ -1,6 +1,6 @@
 [package]
 name = "vektoris-desktop"
-version = "1.1.12"
+version = "1.2.0"
 description = "Vektoris desktop shell"
 authors = ["Vektoris"]
 edition = "2021"
@@ -32,6 +32,7 @@ tauri-plugin-notification = "2"
 tokio = { version = "1", features = ["sync", "net", "rt", "macros", "time", "fs"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 vektoris-core = { path = "../../../crates/vektoris-core" }
+tauri-plugin-updater = "2"
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]

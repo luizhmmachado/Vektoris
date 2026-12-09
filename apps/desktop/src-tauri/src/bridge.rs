@@ -1076,10 +1076,14 @@ fn hello_event(state: &AppState) -> Value {
         .sessions()
         .list_sessions(Some(&workspace_root))
         .unwrap_or_default();
+    // The phone compares this with its own build: a mismatch means one of the
+    // two is older, and saying so beats a command it cannot parse.
+    let desktop_version = env!("CARGO_PKG_VERSION");
     json!({
         "type": "server_hello", "protocolVersion": PROTOCOL_VERSION,
         "workspaceName": workspace.as_ref().map(|value| value.name.clone()).unwrap_or_else(|| "Vektoris".to_string()),
-        "serverTime": now(), "providers": [], "pendingPatches": patches, "sessions": sessions
+        "serverTime": now(), "providers": [], "pendingPatches": patches, "sessions": sessions,
+        "desktopVersion": desktop_version
     })
 }
 

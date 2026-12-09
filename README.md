@@ -539,8 +539,38 @@ The suite validates the required failure cascade:
 - The handoff snapshot is sanitized/size-bounded (history and diff truncation) and
   contains no credentials.
 
-## Roadmap
+## Updates and release signing
 
+The desktop can tell the user a newer Vektoris exists (`Gerenciar IAs → Runtime →
+Atualizações`), and the phone compares its own version with the one the desktop reports in
+the pairing handshake, warning to update whichever side is older. Nothing on the phone
+installs anything: the iPhone/iPad app is the site the desktop serves, so it always runs the
+desktop's version.
+
+An update is only installed when its signature verifies against the public key the build was
+compiled with. A build without `VEKTORIS_UPDATER_PUBKEY` (or with a different key) still
+checks the endpoint and reports the version it finds, but never accepts a download — the
+fail-safe for builds made from source.
+
+Releases publish three extra files next to the installers: `latest.json`, the manifest the
+app fetches, and one `<installer>.sig` per bundle, which is what makes a hand download
+verifiable. The signing key is an ed25519 minisign secret; enabling this on a fork needs:
+
+- `VEKTORIS_UPDATER_ENABLED` (repository variable) — `true` turns the whole path on;
+  anything else builds plain packages that never install an update.
+- `VEKTORIS_UPDATER_KEY` (secret) — the secret key, in the format `tauri signer generate`
+  prints or an unencrypted PEM `PRIVATE KEY` (CI has no way to type a password).
+- `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (secrets) — the same
+  key as Tauri expects it, so `tauri build` signs each bundle.
+- `VEKTORIS_UPDATER_ENDPOINT` (secret) — base URL of the release downloads, for instance
+  `https://github.com/<owner>/<repo>/releases/download`.
+
+Locally, `UPDATER_KEY=<key> node scripts/minisign.mjs --pubkey` prints the public key to
+build with, and `node scripts/sign-updater.mjs` writes and signs `latest.json` from the
+bundles in `target/release/bundle`. Never commit a key: losing the private key means
+installed apps can no longer verify an update.
+
+## Roadmap
 - ~~**Phase 1:** monorepo, shared protocol, failover and handoff engine.~~ Done.
 - ~~**Phase 2:** Tauri v2 shell, Rust patch staging, git-worktree shadow sandbox,
   PTY/OAuth runner, keyring + chain configurator UI, diff review screen.~~ Done.

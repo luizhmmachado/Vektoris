@@ -7,6 +7,7 @@ mod diagnostics;
 mod providers;
 mod runtime_status;
 mod state;
+mod updater;
 
 use state::AppState;
 
@@ -45,6 +46,16 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        // The public key of the release key, so this file does not have to hold
+        // it: a build that is given one can verify updates, and a build without
+        // it simply never accepts one.
+        .plugin({
+            let builder = tauri_plugin_updater::Builder::new();
+            match updater::public_key() {
+                Some(key) => builder.pubkey(key).build(),
+                None => builder.build(),
+            }
+        })
         .manage(state)
         .setup(move |app| {
             let bridge = bridge.clone();
@@ -75,6 +86,7 @@ pub fn run() {
             commands::import_credentials,
             commands::open_data_dir,
             diagnostics::run_diagnostics,
+            updater::check_for_update,
             runtime_status::cli_connections,
             runtime_status::provider_usage,
             cloud::cloud_fetch,

@@ -28,6 +28,7 @@ import type {
   ProjectContext,
   DiagnosticCheck,
   ProviderHealthRecord,
+  UpdateCheck,
   ProviderUsage,
   TaskView,
   TimelineEntry,
@@ -298,6 +299,16 @@ export const api = {
       ? invoke<DiagnosticCheck[]>('run_diagnostics')
       : previewMode()
         ? Promise.resolve<DiagnosticCheck[]>([])
+        : desktopOnly(),
+  checkForUpdate: () =>
+    isTauri()
+      ? invoke<UpdateCheck>('check_for_update')
+      : previewMode()
+        ? Promise.resolve<UpdateCheck>({
+            currentVersion: '0.0.0-preview',
+            configured: false,
+            available: false,
+          })
         : desktopOnly(),
   runCliAgent: (providerId: string, args: string[], runId: string, usageFile?: boolean) =>
     isTauri()

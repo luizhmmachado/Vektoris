@@ -337,6 +337,17 @@ export interface BridgeStatus {
   qrDataUrl?: string;
 }
 
+/** Answer of `check_for_update`: only a desktop build with an endpoint reports. */
+export interface UpdateCheck {
+  currentVersion: string;
+  /** False on development builds: there is no published manifest to compare with. */
+  configured: boolean;
+  available: boolean;
+  version?: string | null;
+  notes?: string | null;
+  publishedAt?: string | null;
+}
+
 export interface CloudFetchRequest {
   requestId: string;
   providerId: string;

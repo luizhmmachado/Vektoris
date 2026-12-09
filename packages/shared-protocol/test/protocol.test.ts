@@ -451,5 +451,22 @@ describe('conversation bridge protocol', () => {
     });
     if (event.type !== 'server_hello') throw new Error('unexpected event');
     expect(event.sessions).toEqual([]);
+    // A bridge that predates the version banner must still be accepted.
+    expect(event.desktopVersion).toBeUndefined();
+  });
+
+  it('announces the desktop version so the phone can flag a mismatch', () => {
+    const event = bridgeEventSchema.parse({
+      type: 'server_hello',
+      protocolVersion: 1,
+      workspaceName: 'workspace',
+      serverTime: now,
+      providers: [],
+      pendingPatches: [],
+      sessions: [],
+      desktopVersion: '1.2.0',
+    });
+    if (event.type !== 'server_hello') throw new Error('unexpected event');
+    expect(event.desktopVersion).toBe('1.2.0');
   });
 });

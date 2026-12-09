@@ -251,6 +251,12 @@ export const bridgeEventSchema = z.discriminatedUnion('type', [
       providers: z.array(providerStatusSchema),
       pendingPatches: z.array(patchSummarySchema),
       sessions: z.array(chatSessionSummarySchema).default([]),
+      /**
+       * Version of the desktop that answered. Optional so a bridge from an
+       * older build still connects; the phone only uses it to explain a
+       * mismatch instead of failing with a command it cannot parse.
+       */
+      desktopVersion: nonEmptyStringSchema.optional(),
     })
     .strict(),
   z

@@ -40,6 +40,7 @@ import {
   startNotificationService,
   stopNotificationService,
 } from 'vektoris-notifications';
+import appInfo from './app.json';
 import { chatStyles } from './chatStyles';
 import { BrowserScanner, CameraScanner } from './src/qr';
 import { multiGet, multiRemove, setItem } from './src/storage';
@@ -132,6 +133,25 @@ function parseStored<T>(value: string | null | undefined, fallback: T): T {
 
 const CONNECT_TIMEOUT_MS = 5_000;
 
+/**
+ * Which builds are compatible.
+ *
+ * The bridge speaks the same commands for both sides of a minor line, so a
+ * mismatch only means one of the two is older: say so instead of leaving the
+ * phone guessing.
+ */
+const PHONE_VERSION: string = appInfo.expo.version;
+
+function describeVersionMismatch(
+  phoneVersion: string,
+  desktopVersion: string | null | undefined,
+): string | null {
+  if (!desktopVersion) return null;
+  const line = (version: string) => version.split('.').slice(0, 2).join('.');
+  if (line(desktopVersion) === line(phoneVersion)) return null;
+  return `Este app é o ${phoneVersion} e o Vektoris do computador é o ${desktopVersion}. Atualize o lado mais antigo — o app no iPhone/iPad sempre pega a versão do site do desktop.`;
+}
+
 function hostLabel(url: string): string {
   const match = url.match(/^wss?:\/\/(\[[^\]]+\]|[^/]+)/);
   return match?.[1] ?? url;
@@ -214,6 +234,7 @@ export default function App() {
   const [keyboardVisible, setKeyboardVisible] = useState(false);
   const [restoring, setRestoring] = useState(true);
   const [connecting, setConnecting] = useState(false);
+  const [desktopVersion, setDesktopVersion] = useState<string | null>(null);
   const [webNoticeDismissed, setWebNoticeDismissed] = useState(false);
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [notificationsEnabled, setNotificationsEnabled] = useState(true);
@@ -322,6 +343,7 @@ export default function App() {
 
   const handleEvent = (event: BridgeEvent) => {
     if (event.type === 'server_hello') {
+      setDesktopVersion(event.desktopVersion ?? null);
       setPatches(event.pendingPatches);
       setSessions(event.sessions);
       const preferred =
@@ -778,6 +800,7 @@ export default function App() {
   // camera preview the way the APK does, so the site says which app covers that.
   const notificationsOnThisPlatform = !isWeb && notificationsAvailable;
   const showWebNotice = isWeb && !webNoticeDismissed && !scanning;
+  const versionMismatch = connected ? describeVersionMismatch(PHONE_VERSION, desktopVersion) : null;
 
   const dismissWebNotice = () => {
     setWebNoticeDismissed(true);
@@ -846,6 +869,11 @@ export default function App() {
               <Text style={styles.muted}>{isIosBrowser ? 'Entendi' : 'Agora não'}</Text>
             </Pressable>
           </View>
+        </View>
+      ) : null}
+      {versionMismatch ? (
+        <View style={[styles.webNotice, styles.versionNotice]}>
+          <Text style={styles.webNoticeText}>{versionMismatch}</Text>
         </View>
       ) : null}
       <View style={styles.header}>
@@ -1436,6 +1464,8 @@ const styles = StyleSheet.create({
     marginBottom: 14,
   },
   webNoticeText: { color: colors.muted, fontSize: 12, lineHeight: 18 },
+  // Same box as the site notice, tinted amber: it reports a problem, not news.
+  versionNotice: { borderColor: colors.amber, marginBottom: 10 },
   noticeActions: { flexDirection: 'row', gap: 16, marginTop: 8 },
   noticeLink: { paddingVertical: 2 },
   noticeLinkText: { color: colors.accent, fontWeight: '600', fontSize: 12 },

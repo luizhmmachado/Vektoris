@@ -20,8 +20,77 @@ env:
   RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || (github.ref_type == 'tag' && github.ref_name || format('v0.0.1-main.{0}', github.run_number)) }}
 
 jobs:
+  # One place decides the release tag, the version and the update manifest.
+  metadata:
+    name: Release metadata
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.version.outputs.value }}
+      notes: ${{ steps.version.outputs.notes }}
+      pub_date: ${{ steps.version.outputs.pub_date }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        env:
+          TAG: ${{ env.RELEASE_TAG }}
+        run: |
+          # Preview builds carry the commit SHA so a main build is never
+          # mistaken for the version the user installed from a real release.
+          VERSION=$(node -p "require('./apps/desktop/package.json').version")
+          PUB_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            NOTES="https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG"
+          else
+            VERSION="$VERSION-dev.$GITHUB_SHA"
+            NOTES=""
+          fi
+          echo "value=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "notes=$NOTES" >> "$GITHUB_OUTPUT"
+          echo "pub_date=$PUB_DATE" >> "$GITHUB_OUTPUT"
+
+  sign-updater:
+    name: Sign the update manifest
+    runs-on: ubuntu-22.04
+    # After both desktop bundles exist: one manifest advertises both.
+    needs: [metadata, desktop-linux, desktop-windows]
+    if: ${{ vars.VEKTORIS_UPDATER_ENABLED == 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # The bundles build and are signed on every release even when the updater
+      # is off: the .sig files are what make a download verifiable by hand.
+      - uses: actions/download-artifact@v4
+        with:
+          name: vektoris-linux
+          path: apps/desktop/src-tauri/target/release/bundle
+      - uses: actions/download-artifact@v4
+        with:
+          name: vektoris-windows
+          path: apps/desktop/src-tauri/target/release/bundle
+      - name: Sign latest.json
+        env:
+          UPDATER_KEY: ${{ secrets.VEKTORIS_UPDATER_KEY }}
+          UPDATER_ENDPOINT: ${{ secrets.VEKTORIS_UPDATER_ENDPOINT }}
+          VERSION: ${{ needs.metadata.outputs.version }}
+          NOTES: ${{ needs.metadata.outputs.notes }}
+          PUB_DATE: ${{ needs.metadata.outputs.pub_date }}
+        run: |
+          if [ -z "$UPDATER_KEY" ] || [ -z "$UPDATER_ENDPOINT" ]; then
+            echo "::error::VEKTORIS_UPDATER_KEY and VEKTORIS_UPDATER_ENDPOINT are required"
+            exit 1
+          fi
+          node scripts/sign-updater.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vektoris-updater
+          path: apps/desktop/src-tauri/target/latest.json
+          if-no-files-found: error
+
   desktop-linux:
     name: Linux desktop bundles
+    needs: metadata
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -45,17 +114,28 @@ jobs:
       - name: Export the companion web site
         run: pnpm --filter @vektoris/mobile exec expo export --platform web --output-dir dist-web
       - name: Build Linux packages
-        run: pnpm --filter @vektoris/desktop exec tauri build --bundles deb,appimage
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ vars.VEKTORIS_UPDATER_ENABLED == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ vars.VEKTORIS_UPDATER_ENABLED == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+          # The bundles can only accept an update whose public key they know,
+          # and it is derived from the secret so the two can never disagree.
+          VEKTORIS_UPDATER_PUBKEY: ${{ vars.VEKTORIS_UPDATER_ENABLED == 'true' && secrets.VEKTORIS_UPDATER_KEY || '' }}
+        run: |
+          export VEKTORIS_UPDATER_PUBKEY=$(node scripts/minisign.mjs --pubkey)
+          pnpm --filter @vektoris/desktop exec tauri build --bundles deb,appimage
+      # The manifest is signed from the bundles themselves, so they are
+      # uploaded as they come out of the build, signatures included.
       - uses: actions/upload-artifact@v4
         with:
           name: vektoris-linux
           path: |
             apps/desktop/src-tauri/target/release/bundle/deb/*.deb
-            apps/desktop/src-tauri/target/release/bundle/appimage/*.AppImage
+            apps/desktop/src-tauri/target/release/bundle/appimage/*.AppImage*
           if-no-files-found: error
 
   desktop-windows:
     name: Windows desktop bundles
+    needs: metadata
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -75,17 +155,26 @@ jobs:
       - name: Export the companion web site
         run: pnpm --filter @vektoris/mobile exec expo export --platform web --output-dir dist-web
       - name: Build Windows installers
-        run: pnpm --filter @vektoris/desktop exec tauri build --bundles nsis,msi
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ vars.VEKTORIS_UPDATER_ENABLED == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ vars.VEKTORIS_UPDATER_ENABLED == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+          # The bundles can only accept an update whose public key they know,
+          # and it is derived from the secret so the two can never disagree.
+          VEKTORIS_UPDATER_PUBKEY: ${{ vars.VEKTORIS_UPDATER_ENABLED == 'true' && secrets.VEKTORIS_UPDATER_KEY || '' }}
+        run: |
+          export VEKTORIS_UPDATER_PUBKEY=$(node scripts/minisign.mjs --pubkey)
+          pnpm --filter @vektoris/desktop exec tauri build --bundles nsis,msi
       - uses: actions/upload-artifact@v4
         with:
           name: vektoris-windows
           path: |
-            apps/desktop/src-tauri/target/release/bundle/nsis/*.exe
-            apps/desktop/src-tauri/target/release/bundle/msi/*.msi
+            apps/desktop/src-tauri/target/release/bundle/nsis/*.exe*
+            apps/desktop/src-tauri/target/release/bundle/msi/*.msi*
           if-no-files-found: error
 
   mobile-android:
     name: Android companion APK
+    needs: metadata
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -119,8 +208,9 @@ jobs:
 
   publish:
     name: Publish GitHub release assets
-    needs: [desktop-linux, desktop-windows, mobile-android]
-    if: ${{ always() && needs.desktop-linux.result == 'success' && needs.desktop-windows.result == 'success' && needs.mobile-android.result == 'success' }}
+    # sign-updater is skipped when the updater is off, so it cannot gate this.
+    needs: [metadata, desktop-linux, desktop-windows, mobile-android, sign-updater]
+    if: ${{ always() && needs.desktop-linux.result == 'success' && needs.desktop-windows.result == 'success' && needs.mobile-android.result == 'success' && needs.sign-updater.result != 'failure' }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/download-artifact@v4
@@ -144,9 +234,18 @@ jobs:
             --generate-notes || gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA"
       - name: Flatten release assets
         run: |
+          # update-body.json is the very file the manifest signature proves; it
+          # exists only to be signed, so publishing it would add noise.
           mkdir -p flattened
-          find release-assets -type f -exec cp {} flattened/ \;
+          find release-assets -type f ! -name 'update-body.json' -exec cp {} flattened/ \;
       - name: Upload assets to release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$RELEASE_TAG" flattened/* --clobber --repo "$GITHUB_REPOSITORY"
+        run: |
+          # Everything is uploaded, signatures included: a .sig next to the
+          # installer is what lets the updater verify it, and a download without
+          # one can only be trusted by hand. latest.json is the one file that is
+          # fetched, never installed.
+          for file in flattened/*; do
+            gh release upload "$RELEASE_TAG" "$file" --clobber --repo "$GITHUB_REPOSITORY"
+          done

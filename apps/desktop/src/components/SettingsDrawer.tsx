@@ -19,6 +19,7 @@ import type {
   ProjectContext,
   ProviderPreset,
   ProviderUsage,
+  UpdateCheck,
 } from '../lib/types';
 
 export type SettingsTab =
@@ -102,6 +103,16 @@ export function remainingTone(usage?: ProviderUsage): 'ok' | 'warn' | 'low' {
   return 'ok';
 }
 
+/** Short, calm wording: the drawer is not the place to explain an updater. */
+export function describeUpdate(update: UpdateCheck | null, checking: boolean): string {
+  if (!update) return checking ? 'verificando…' : 'sem informação de atualização';
+  if (!update.configured) return `versão ${update.currentVersion} · build de desenvolvimento`;
+  if (update.available) {
+    return `versão ${update.currentVersion} · ${update.version ?? 'nova versão'} disponível`;
+  }
+  return `versão ${update.currentVersion} · atualizado`;
+}
+
 const TIER_LABEL: Record<number, string> = {
   1: 'Tier 1 · aggregator',
   2: 'Tier 2 · free cloud',
@@ -155,6 +166,10 @@ export function SettingsDrawer({
   const [confirmRotate, setConfirmRotate] = useState(false);
   const [rotatingToken, setRotatingToken] = useState(false);
   const [pairingNotice, setPairingNotice] = useState<string | null>(null);
+  const [update, setUpdate] = useState<UpdateCheck | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateChecked, setUpdateChecked] = useState(false);
+
   const [projectContext, setProjectContext] = useState<ProjectContext | null>(null);
   const [contextDraft, setContextDraft] = useState('');
   const [memoryDraft, setMemoryDraft] = useState('');
@@ -164,6 +179,21 @@ export function SettingsDrawer({
     learnPreferences: true,
     commitCoAuthors: true,
   });
+
+  const updateLabel = describeUpdate(update, checkingUpdate);
+
+  const refreshUpdate = async () => {
+    setCheckingUpdate(true);
+    try {
+      setUpdate(await api.checkForUpdate());
+    } catch {
+      // An offline machine or a pre-release build: nothing to install, and the
+      // card keeps saying what it knows instead of an error nobody can act on.
+      setUpdate(null);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   useEffect(() => {
     setDraft(chain);
@@ -191,6 +221,16 @@ export function SettingsDrawer({
       .then(setBridgePrefs)
       .catch(() => undefined);
   }, [open, tab]);
+
+  // One check per visit: a dev build has no endpoint, and asking again on
+  // every render would only add requests the user did not ask for.
+  useEffect(() => {
+    if (!open || tab !== 'runtime' || updateChecked) return;
+    setUpdateChecked(true);
+    void refreshUpdate();
+    // refreshUpdate is stable enough for this one-shot effect.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, tab, updateChecked]);
 
   // Both files are read on open and after every switch: they are plain
   // Markdown on disk, so another editor may have touched them meanwhile.
@@ -1623,6 +1663,25 @@ export function SettingsDrawer({
                   </div>
                 );
               })}
+              <div className="runtime-card update-card">
+                <div>
+                  <strong>Atualizações do Vektoris</strong>
+                  <span className="mono chain-meta">{updateLabel}</span>
+                  <span className="drawer-copy">
+                    O download e a verificação da assinatura acontecem aqui no desktop. O celular lê
+                    esta versão pelo pareamento e pede para atualizar quando o app do computador for
+                    mais novo.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="mini-button"
+                  disabled={checkingUpdate}
+                  onClick={() => void refreshUpdate()}
+                >
+                  {checkingUpdate ? 'Verificando…' : 'Verificar agora'}
+                </button>
+              </div>
               <div className="runtime-note">
                 <span className="mono eyebrow">KEYRING CAVEAT</span>
                 <p className="drawer-copy">

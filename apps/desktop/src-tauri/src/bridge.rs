@@ -9,6 +9,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc, Mutex, RwLock,
 };
+use std::time::{Duration, Instant};
 
 use axum::{
     extract::{
@@ -104,13 +105,21 @@ fn load_or_create_token(data_dir: &Path) -> String {
             return token;
         }
     }
+    persist_bridge_token(data_dir)
+}
+
+/// Issues a fresh pairing code. Called when the user suspects the old one
+/// leaked; every phone has to scan the new QR code.
+pub fn persist_bridge_token(data_dir: &Path) -> String {
+    let path = data_dir.join(BRIDGE_TOKEN_FILE);
     let token = Uuid::new_v4().to_string();
-    if fs::write(&path, &token).is_ok() {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-        }
+    if let Err(error) = fs::write(&path, &token) {
+        eprintln!("bridge: could not write {}: {error}", path.display());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
     }
     token
 }
@@ -171,6 +180,41 @@ impl BridgeHub {
 
     pub fn pairing(&self) -> Option<PairingResponse> {
         self.pairing.read().ok().and_then(|value| value.clone())
+    }
+
+    /// Replaces the pairing code in place: the port and the reachable hosts
+    /// stay, but every phone needs a new QR code from now on.
+    pub fn rotate_token(&self, data_dir: &Path) -> Option<PairingResponse> {
+        let token = persist_bridge_token(data_dir);
+        if let Ok(mut current) = self.session_token.write() {
+            *current = token.clone();
+        }
+        let existing = self.pairing()?;
+        let payload = PairingPayload {
+            session_token: token.clone(),
+            expires_at: (Utc::now() + chrono::Duration::days(30))
+                .to_rfc3339_opts(SecondsFormat::Millis, true),
+            ..existing.payload
+        };
+        let websocket_url = format!(
+            "ws://{}:{}/ws?sessionToken={}",
+            payload.ip, payload.port, token
+        );
+        let qr_value = serde_json::to_string(&payload).ok()?;
+        let qr_svg = QrCode::new(qr_value.as_bytes())
+            .ok()?
+            .render::<svg::Color>()
+            .min_dimensions(320, 320)
+            .build();
+        let response = PairingResponse {
+            payload,
+            websocket_url,
+            qr_svg,
+        };
+        if let Ok(mut current) = self.pairing.write() {
+            *current = Some(response.clone());
+        }
+        Some(response)
     }
 
     pub async fn start(&self, app: AppHandle, state: AppState) -> Result<PairingResponse, String> {
@@ -235,6 +279,7 @@ impl BridgeHub {
             state,
             app: app.clone(),
             site: site_dir(&app),
+            attempts: Arc::new(AttemptLimiter::default()),
         };
         let router = Router::new()
             .route("/api/pair", get(pairing_endpoint))
@@ -266,6 +311,7 @@ struct ServerContext {
     state: AppState,
     app: AppHandle,
     site: Option<PathBuf>,
+    attempts: Arc<AttemptLimiter>,
 }
 
 #[cfg(test)]
@@ -307,6 +353,68 @@ mod tests {
         // Free choice is exactly what the owner enabled, nothing else.
         assert!(project_allowed(true, &recents, "/home/user/.ssh"));
         assert!(project_allowed(true, &[], "/"));
+    }
+
+    #[test]
+    fn rotation_replaces_the_code_and_the_qr_payload() {
+        let dir = std::env::temp_dir().join(format!("vektoris-rotate-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("temp dir");
+        let previous = load_or_create_token(&dir);
+        let hub = BridgeHub::new();
+        *hub.session_token.write().expect("token") = previous.clone();
+        *hub.pairing.write().expect("pairing") = Some(PairingResponse {
+            payload: PairingPayload {
+                version: PROTOCOL_VERSION,
+                ip: "192.168.0.5".to_string(),
+                port: DEFAULT_PORT,
+                session_token: previous.clone(),
+                workspace_name: "workspace".to_string(),
+                expires_at: "2026-01-15T10:00:00.000Z".to_string(),
+                fingerprint: None,
+                hosts: vec!["100.88.4.2".to_string()],
+            },
+            websocket_url: String::new(),
+            qr_svg: String::new(),
+        });
+
+        let rotated = hub.rotate_token(&dir).expect("rotated pairing");
+        let stored = load_or_create_token(&dir);
+        assert_ne!(rotated.payload.session_token, previous);
+        assert_eq!(rotated.payload.session_token, stored);
+        assert_eq!(hub.session_token.read().expect("token").as_str(), stored);
+        // The reachable host is kept so the new QR still works away from home.
+        assert_eq!(rotated.payload.hosts, vec!["100.88.4.2".to_string()]);
+        assert!(rotated.websocket_url.contains(&stored));
+        assert!(hub
+            .pairing()
+            .is_some_and(|value| value.payload.session_token == stored));
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn rotates_the_code_even_when_the_bridge_never_started() {
+        let dir = std::env::temp_dir().join(format!("vektoris-rotate-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("temp dir");
+        let hub = BridgeHub::new();
+        assert!(hub.rotate_token(&dir).is_none());
+        // A phone with the brand new code can still be accepted.
+        let stored = load_or_create_token(&dir);
+        assert_eq!(hub.session_token.read().expect("token").as_str(), stored);
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn too_many_wrong_codes_lock_the_pairing_page_for_a_minute() {
+        let limiter = AttemptLimiter::default();
+        assert!(limiter.check().is_none());
+        for _ in 0..MAX_FAILED_ATTEMPTS {
+            assert!(limiter.check().is_none());
+            limiter.record_failure();
+        }
+        assert!(limiter.check().is_some());
+        // A phone that scans correctly clears the history.
+        limiter.clear();
+        assert!(limiter.check().is_none());
     }
 
     #[test]
@@ -384,6 +492,53 @@ mod tests {
     }
 }
 
+/// Bursts of bad codes (a mistyped token, a scanner on the network) are cut
+/// off by this many failures per window; a real phone never gets close.
+const MAX_FAILED_ATTEMPTS: u32 = 10;
+const FAILED_ATTEMPT_WINDOW: Duration = Duration::from_secs(60);
+
+struct AttemptLimiter {
+    failures: Mutex<(Instant, u32)>,
+}
+
+impl Default for AttemptLimiter {
+    fn default() -> Self {
+        Self {
+            failures: Mutex::new((Instant::now(), 0)),
+        }
+    }
+}
+
+impl AttemptLimiter {
+    /// `None` means the caller may try; `Some(wait)` means it must wait.
+    fn check(&self) -> Option<u64> {
+        let mut state = self.failures.lock().ok()?;
+        if state.0.elapsed() > FAILED_ATTEMPT_WINDOW {
+            *state = (Instant::now(), 0);
+        }
+        if state.1 >= MAX_FAILED_ATTEMPTS {
+            let remaining = FAILED_ATTEMPT_WINDOW.saturating_sub(state.0.elapsed());
+            return Some(remaining.as_secs().max(1));
+        }
+        None
+    }
+
+    fn record_failure(&self) {
+        if let Ok(mut state) = self.failures.lock() {
+            if state.0.elapsed() > FAILED_ATTEMPT_WINDOW {
+                *state = (Instant::now(), 0);
+            }
+            state.1 += 1;
+        }
+    }
+
+    fn clear(&self) {
+        if let Ok(mut state) = self.failures.lock() {
+            *state = (Instant::now(), 0);
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct WsQuery {
     #[serde(rename = "sessionToken")]
@@ -424,6 +579,16 @@ async fn site_endpoint(State(context): State<ServerContext>, uri: Uri) -> Respon
 }
 
 async fn pairing_endpoint(State(context): State<ServerContext>) -> impl IntoResponse {
+    // Anyone on the network can read this page, so a burst of failed attempts
+    // makes even the pairing payload wait before it is served.
+    if let Some(wait) = context.attempts.check() {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, HeaderValue::from(wait))],
+            "too many failed attempts",
+        )
+            .into_response();
+    }
     match context.hub.pairing() {
         Some(pairing) => (StatusCode::OK, Json(pairing)).into_response(),
         None => (
@@ -443,15 +608,19 @@ async fn websocket_endpoint(
     Query(query): Query<WsQuery>,
     State(context): State<ServerContext>,
 ) -> impl IntoResponse {
+    let supplied = query.session_token.unwrap_or_default();
     let expected = context
         .hub
         .session_token
         .read()
         .ok()
-        .map(|value| value.clone());
-    if expected.as_deref().is_none() || query.session_token.as_deref() != expected.as_deref() {
+        .map(|value| value.clone())
+        .unwrap_or_default();
+    if expected.is_empty() || supplied != expected {
+        context.attempts.record_failure();
         return (StatusCode::UNAUTHORIZED, "invalid session token").into_response();
     }
+    context.attempts.clear();
     ws.on_upgrade(move |socket| websocket_session(socket, context))
         .into_response()
 }

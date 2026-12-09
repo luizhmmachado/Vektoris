@@ -71,6 +71,7 @@ pub fn run() {
             commands::credentials_backup_path,
             commands::export_credentials,
             commands::export_usage_report,
+            commands::rotate_bridge_token,
             commands::import_credentials,
             commands::open_data_dir,
             diagnostics::run_diagnostics,

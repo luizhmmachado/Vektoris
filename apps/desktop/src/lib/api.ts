@@ -287,6 +287,12 @@ export const api = {
       : previewMode()
         ? Promise.resolve('/tmp/vektoris-uso.csv')
         : desktopOnly(),
+  rotateBridgeToken: () =>
+    isTauri()
+      ? invoke<BridgeStatus>('rotate_bridge_token')
+      : previewMode()
+        ? previewNull()
+        : desktopOnly(),
   runDiagnostics: () =>
     isTauri()
       ? invoke<DiagnosticCheck[]>('run_diagnostics')

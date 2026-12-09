@@ -47,6 +47,7 @@ export interface SettingsDrawerProps {
   }) => void;
   onDeleteCustomProvider: (providerId: string) => void;
   bridgeStatus?: BridgeStatus;
+  onBridgeStatus?: (status: BridgeStatus) => void;
   cliConnections: CliConnection[];
   usage: ProviderUsage[];
   usageRefreshing: boolean;
@@ -124,6 +125,7 @@ export function SettingsDrawer({
   onSaveCustomProvider,
   onDeleteCustomProvider,
   bridgeStatus,
+  onBridgeStatus,
   cliConnections,
   usage,
   usageRefreshing,
@@ -150,6 +152,9 @@ export function SettingsDrawer({
   const [bridgePrefs, setBridgePrefs] = useState<BridgePreferences | null>(null);
   const [riskOpen, setRiskOpen] = useState(false);
   const [savingPrefs, setSavingPrefs] = useState(false);
+  const [confirmRotate, setConfirmRotate] = useState(false);
+  const [rotatingToken, setRotatingToken] = useState(false);
+  const [pairingNotice, setPairingNotice] = useState<string | null>(null);
   const [projectContext, setProjectContext] = useState<ProjectContext | null>(null);
   const [contextDraft, setContextDraft] = useState('');
   const [memoryDraft, setMemoryDraft] = useState('');
@@ -249,6 +254,20 @@ export function SettingsDrawer({
       setBackupNotice(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setSavingPrefs(false);
+    }
+  };
+
+  const rotatePairingCode = async () => {
+    setRotatingToken(true);
+    try {
+      const next = await api.rotateBridgeToken();
+      onBridgeStatus?.(next);
+      setPairingNotice('Novo código gerado: os celulares anteriores perderam o acesso.');
+      setConfirmRotate(false);
+    } catch (cause) {
+      setPairingNotice(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setRotatingToken(false);
     }
   };
 
@@ -1448,6 +1467,46 @@ export function SettingsDrawer({
                   >
                     Abrir o site ↗
                   </button>
+                  <div className="pairing-actions">
+                    <button
+                      type="button"
+                      className="mini-button is-danger"
+                      disabled={rotatingToken}
+                      onClick={() => setConfirmRotate(true)}
+                    >
+                      {rotatingToken ? 'Gerando…' : 'Gerar novo QR (desconecta celulares)'}
+                    </button>
+                  </div>
+                  {confirmRotate ? (
+                    <div className="project-permission-confirm" role="alertdialog">
+                      <p className="drawer-copy">
+                        O código atual deixa de valer agora. Todo celular pareado precisa escanear o
+                        novo QR — use isto se você acha que o código antigo vazou.
+                      </p>
+                      <div className="project-permission-actions">
+                        <button
+                          type="button"
+                          className="mini-button"
+                          onClick={() => setConfirmRotate(false)}
+                        >
+                          Cancelar
+                        </button>
+                        <button
+                          type="button"
+                          className="mini-button is-danger"
+                          disabled={rotatingToken}
+                          onClick={() => void rotatePairingCode()}
+                        >
+                          Gerar novo QR
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+                  {pairingNotice ? (
+                    <p className="mono chain-meta" role="status">
+                      {pairingNotice}
+                    </p>
+                  ) : null}
                   {bridgeStatus.pairing.hosts?.length ? (
                     <p className="drawer-copy mono">
                       Away from home: {bridgeStatus.pairing.hosts.join(' · ')}

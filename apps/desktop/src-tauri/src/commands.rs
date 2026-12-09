@@ -1223,6 +1223,17 @@ pub fn bridge_status(state: State<'_, AppState>) -> Result<serde_json::Value, St
     }))
 }
 
+/// Issues a new pairing code. Every paired phone drops until it scans again.
+#[tauri::command(rename_all = "camelCase")]
+pub fn rotate_bridge_token(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    state
+        .inner
+        .bridge
+        .rotate_token(&state.inner.data_dir)
+        .ok_or_else(|| "the bridge is not running yet".to_string())?;
+    bridge_status(state)
+}
+
 #[tauri::command(rename_all = "camelCase")]
 pub fn app_preferences(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
     serde_json::to_value(state.preferences()).map_err(|error| error.to_string())

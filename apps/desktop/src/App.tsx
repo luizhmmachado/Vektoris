@@ -1168,6 +1168,7 @@ export function App() {
           void runAction(async () => setPayload(await api.deleteCustomProvider(providerId)))
         }
         bridgeStatus={bridgeStatus}
+        onBridgeStatus={setBridgeStatus}
         cliConnections={cliConnections}
         usage={usage}
         usageRefreshing={usageRefreshing}

@@ -1341,6 +1341,12 @@ kbd {
   color: var(--del-text);
 }
 
+.pairing-actions {
+  display: flex;
+  gap: 8px;
+  margin: 6px 0 10px;
+}
+
 .usage-summary {
   display: flex;
   flex-direction: column;

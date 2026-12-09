@@ -201,7 +201,7 @@ describe('runAgentTask', () => {
         history: [userMessage('hi')],
         prompt: 'hi',
       }),
-    ).rejects.toThrow(/No provider is ready/);
+    ).rejects.toThrow(/Nenhuma IA está pronta/);
     expect(api.cloudFetch).not.toHaveBeenCalled();
   });
 

@@ -23,6 +23,13 @@ export const chatStyles = StyleSheet.create({
     paddingVertical: 4,
     paddingHorizontal: 6,
   },
+  deleteChat: {
+    color: '#e97873',
+    fontSize: 12,
+    fontWeight: '600',
+    paddingVertical: 4,
+    paddingHorizontal: 6,
+  },
   sessionStrip: {
     marginBottom: 10,
   },

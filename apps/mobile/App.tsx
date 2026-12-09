@@ -23,12 +23,14 @@ import {
   type WebSocketLike,
   bridgeWebSocketUrls,
   pairingPayloadSchema,
+  type BridgeCommand,
   type BridgeEvent,
   type PairingPayload,
   type PendingPatch,
   type PatchSummary,
   type ChatSessionDetail,
   type ChatSessionSummary,
+  type ProjectSummary,
   type SessionChatMessage,
   highlightCodeLine,
 } from '@vektoris/shared-protocol';
@@ -197,6 +199,16 @@ export default function App() {
   const [feed, setFeed] = useState<string[]>([]);
   const [prompt, setPrompt] = useState('');
   const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
+  const [projects, setProjects] = useState<{
+    current: ProjectSummary | null;
+    recents: ProjectSummary[];
+    allowAnyPath: boolean;
+  } | null>(null);
+  const [projectPickerOpen, setProjectPickerOpen] = useState(false);
+  const [projectPath, setProjectPath] = useState('');
+  const [projectError, setProjectError] = useState<string | null>(null);
+  const [sessionSheet, setSessionSheet] = useState<'rename' | 'delete' | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
   const [chat, setChat] = useState<ChatSessionDetail | null>(null);
   const [sending, setSending] = useState(false);
   const [keyboardVisible, setKeyboardVisible] = useState(false);
@@ -321,6 +333,38 @@ export default function App() {
           ?.sendCommand({ type: 'request_chat', sessionId: preferred })
           .catch(() => undefined);
       }
+      // The project can change while this phone is connected, so the label and
+      // the recent list are re-read on every hello, not only at pairing time.
+      void transport.current?.sendCommand({ type: 'request_projects' }).catch(() => undefined);
+    }
+    if (event.type === 'projects') {
+      setProjects({
+        current: event.current ?? null,
+        recents: event.recents,
+        allowAnyPath: event.allowAnyPath ?? false,
+      });
+      setProjectError(null);
+      setProjectPath('');
+    }
+    if (event.type === 'chat_sessions') {
+      setSessions(event.sessions);
+      const open = chatRef.current;
+      if (open) {
+        const fresh = event.sessions.find((item) => item.id === open.id);
+        if (fresh) {
+          // A rename elsewhere (desktop or another phone) updates the title in place.
+          setChat((current) => (current ? { ...current, title: fresh.title } : current));
+        } else {
+          // Deleted somewhere: close it here and show the next conversation.
+          setChat(null);
+          const next = event.sessions[0]?.id;
+          if (next) {
+            void transport.current
+              ?.sendCommand({ type: 'request_chat', sessionId: next })
+              .catch(() => undefined);
+          }
+        }
+      }
     }
     if (event.type === 'chat_history') {
       setSessions(event.sessions);
@@ -394,6 +438,7 @@ export default function App() {
       setSending(false);
       addFeed(`Erro: ${event.error.message}`);
       setConnectionError(event.error.message);
+      setProjectError(event.error.message);
     }
   };
 
@@ -501,6 +546,33 @@ export default function App() {
     void connect(pairing, { persist: false }).catch(() => undefined);
   };
 
+  /** Fire-and-forget: every result comes back as an event the UI already handles. */
+  const sendBridgeCommand = (command: BridgeCommand) => {
+    void transport.current?.sendCommand(command).catch(() => undefined);
+  };
+
+  const openProject = (path: string) => {
+    const trimmed = path.trim();
+    if (!trimmed) return;
+    sendBridgeCommand({ type: 'open_project', path: trimmed });
+    setProjectPickerOpen(false);
+    setProjectError(null);
+    addFeed(`Abrindo ${trimmed} no desktop…`);
+  };
+
+  const deleteChat = () => {
+    if (!chat) return;
+    sendBridgeCommand({ type: 'delete_chat_session', sessionId: chat.id });
+    setSessionSheet(null);
+  };
+
+  const renameChat = () => {
+    const title = renameDraft.trim();
+    if (!chat || !title) return;
+    sendBridgeCommand({ type: 'rename_chat_session', sessionId: chat.id, title });
+    setSessionSheet(null);
+  };
+
   const forgetDesktop = () => {
     manualStop.current = true;
     clearReconnect();
@@ -516,6 +588,10 @@ export default function App() {
     setSelectedPatch(null);
     setPairingText('');
     setConnectionError(null);
+    setProjects(null);
+    setProjectPickerOpen(false);
+    setProjectError(null);
+    setSessionSheet(null);
     void multiRemove(Object.values(STORAGE_KEYS)).catch(() => undefined);
   };
 
@@ -777,15 +853,87 @@ export default function App() {
           <View style={styles.brandMark}>
             <Text style={styles.brandMarkText}>V</Text>
           </View>
-          <View>
+          <Pressable
+            disabled={!connected}
+            accessibilityRole="button"
+            accessibilityLabel="Trocar o projeto aberto no desktop"
+            onPress={() => {
+              setProjectPickerOpen((open) => !open);
+              setProjectError(null);
+              if (!projects) sendBridgeCommand({ type: 'request_projects' });
+            }}
+          >
             <Text style={styles.kicker}>
               {isWeb ? 'VEKTORIS / CELULAR · SITE' : 'VEKTORIS / CELULAR'}
             </Text>
-            <Text style={styles.title}>{pairing?.workspaceName ?? 'Pareamento local'}</Text>
-          </View>
+            <View style={styles.titleRow}>
+              <Text style={styles.title} numberOfLines={1}>
+                {projects?.current?.name ?? pairing?.workspaceName ?? 'Pareamento local'}
+              </Text>
+              {connected ? <Text style={styles.switchHint}>trocar ▾</Text> : null}
+            </View>
+          </Pressable>
         </View>
         <View style={[styles.dot, connected ? styles.online : styles.offline]} />
       </View>
+      {projectPickerOpen && connected ? (
+        <View style={styles.card}>
+          <View style={styles.patchHeader}>
+            <Text style={styles.section}>Projeto ativo no desktop</Text>
+            <Pressable accessibilityRole="button" onPress={() => setProjectPickerOpen(false)}>
+              <Text style={styles.muted}>Fechar</Text>
+            </Pressable>
+          </View>
+          <Text style={styles.muted}>
+            Trocar aqui abre a pasta no computador: a conversa passa a ser a daquele projeto.
+          </Text>
+          {(projects?.recents ?? []).length === 0 ? (
+            <Text style={styles.muted}>O desktop ainda não abriu nenhum projeto.</Text>
+          ) : (
+            (projects?.recents ?? []).map((item) => {
+              const active = projects?.current?.path === item.path;
+              return (
+                <Pressable
+                  key={item.path}
+                  accessibilityRole="button"
+                  onPress={() => openProject(item.path)}
+                  style={[styles.projectRow, active && styles.projectRowActive]}
+                >
+                  <Text style={styles.text}>{item.name}</Text>
+                  <Text style={styles.muted} numberOfLines={1}>
+                    {active ? 'aberto agora' : item.path}
+                  </Text>
+                </Pressable>
+              );
+            })
+          )}
+          {projects?.allowAnyPath ? (
+            <>
+              <Text style={styles.muted}>
+                Troca livre liberada: cole o caminho de qualquer pasta deste computador.
+              </Text>
+              <TextInput
+                value={projectPath}
+                onChangeText={setProjectPath}
+                placeholder="/home/usuario/outro-projeto"
+                placeholderTextColor={colors.muted}
+                autoCapitalize="none"
+                autoCorrect={false}
+                style={styles.input}
+              />
+              <Pressable style={styles.primary} onPress={() => openProject(projectPath)}>
+                <Text style={styles.buttonText}>Abrir esta pasta</Text>
+              </Pressable>
+            </>
+          ) : (
+            <Text style={styles.muted}>
+              Para abrir uma pasta que não está na lista, ative a troca livre no desktop: Gerenciar
+              IAs → Runtime → Troca de projetos pelo celular.
+            </Text>
+          )}
+          {projectError ? <Text style={styles.offlineText}>{projectError}</Text> : null}
+        </View>
+      ) : null}
       {pairing ? (
         <Text style={styles.routeHint}>
           {connected
@@ -888,17 +1036,85 @@ export default function App() {
           <View style={styles.card}>
             <View style={chatStyles.chatHeader}>
               <Text style={styles.section}>Conversa</Text>
-              <Pressable
-                disabled={!connected}
-                onPress={() => {
-                  void transport.current
-                    ?.sendCommand({ type: 'new_chat_session' })
-                    .catch(() => undefined);
-                }}
-              >
-                <Text style={chatStyles.newChat}>+ Nova</Text>
-              </Pressable>
+              <View style={styles.chatActions}>
+                {chat ? (
+                  <>
+                    <Pressable
+                      disabled={!connected}
+                      accessibilityRole="button"
+                      onPress={() => {
+                        setRenameDraft(chat.title);
+                        setSessionSheet('rename');
+                      }}
+                    >
+                      <Text style={chatStyles.newChat}>Renomear</Text>
+                    </Pressable>
+                    <Pressable
+                      disabled={!connected}
+                      accessibilityRole="button"
+                      onPress={() => setSessionSheet('delete')}
+                    >
+                      <Text style={chatStyles.deleteChat}>Excluir</Text>
+                    </Pressable>
+                  </>
+                ) : null}
+                <Pressable
+                  disabled={!connected}
+                  onPress={() => {
+                    void transport.current
+                      ?.sendCommand({ type: 'new_chat_session' })
+                      .catch(() => undefined);
+                  }}
+                >
+                  <Text style={chatStyles.newChat}>+ Nova</Text>
+                </Pressable>
+              </View>
             </View>
+            {sessionSheet === 'rename' ? (
+              <View style={styles.inlineSheet}>
+                <Text style={styles.section}>Renomear conversa</Text>
+                <TextInput
+                  value={renameDraft}
+                  onChangeText={setRenameDraft}
+                  maxLength={120}
+                  autoFocus
+                  onSubmitEditing={renameChat}
+                  returnKeyType="done"
+                  placeholder="Nome da conversa"
+                  placeholderTextColor={colors.muted}
+                  style={styles.input}
+                />
+                <View style={styles.noticeActions}>
+                  <Pressable style={styles.secondary} onPress={() => setSessionSheet(null)}>
+                    <Text style={styles.text}>Cancelar</Text>
+                  </Pressable>
+                  <Pressable
+                    style={[styles.primarySmall, !renameDraft.trim() && chatStyles.sendDisabled]}
+                    disabled={!renameDraft.trim()}
+                    onPress={renameChat}
+                  >
+                    <Text style={styles.buttonText}>Salvar</Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : null}
+            {sessionSheet === 'delete' ? (
+              <View style={styles.inlineSheet}>
+                <Text style={styles.section}>Excluir “{chat?.title ?? 'conversa'}”?</Text>
+                <Text style={styles.muted}>
+                  Todo o histórico desta conversa é apagado do computador junto com as mensagens.
+                  Não dá para desfazer.
+                </Text>
+                <View style={styles.noticeActions}>
+                  <Pressable style={styles.secondary} onPress={() => setSessionSheet(null)}>
+                    <Text style={styles.text}>Cancelar</Text>
+                  </Pressable>
+                  <Pressable style={styles.dangerSmall} onPress={deleteChat}>
+                    <Text style={styles.buttonText}>Excluir</Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : null}
             {sessions.length > 1 ? (
               <ScrollView
                 horizontal
@@ -1065,6 +1281,34 @@ const styles = StyleSheet.create({
   // window (Android adjustResize), instead of pushing the prompt row off-screen.
   shrinkableList: { flexShrink: 1 },
   brandRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  switchHint: { color: colors.accent, fontSize: 11, fontWeight: '600', marginTop: 4 },
+  chatActions: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  inlineSheet: {
+    gap: 8,
+    padding: 12,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: colors.line,
+    borderRadius: 12,
+    backgroundColor: colors.elevated,
+  },
+  projectRow: {
+    gap: 2,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderWidth: 1,
+    borderColor: colors.line,
+    borderRadius: 10,
+    backgroundColor: colors.panel,
+  },
+  projectRowActive: { borderColor: colors.accent },
+  dangerSmall: {
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 10,
+    backgroundColor: '#7a2f2c',
+  },
   brandMark: {
     width: 38,
     height: 38,

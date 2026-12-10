@@ -237,16 +237,20 @@ jobs:
             v*-main.*) PREVIEW="--prerelease" ;;
             *) PREVIEW="" ;;
           esac
-          gh release create "$RELEASE_TAG" \
+          # Deleting and re-pushing a tag turns its release into a draft, and a
+          # draft stays invisible to everyone; the fallback publishes it again.
+          # The comment cannot sit between the arguments: the trailing
+          # backslash escapes the newline, so `||` would stay on the same line
+          # as `--generate-notes` and bash would refuse the whole command.
+          if ! gh release create "$RELEASE_TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "Vektoris $RELEASE_TAG" \
             $PREVIEW \
-            --generate-notes \
-            # Deleting and re-pushing a tag turns its release into a draft, and a
-            # draft stays invisible to everyone; the fallback publishes it again.
-            || gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --generate-notes; then
+            gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" --draft=false $PREVIEW
+          fi
       - name: Flatten release assets
         run: |
           # update-body.json is the very file the manifest signature proves; it

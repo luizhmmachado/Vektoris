@@ -32,6 +32,7 @@ import type {
   ProcessExitEvent,
   ProjectContext,
   DiagnosticCheck,
+  DiagnosticReport,
   ProviderHealthRecord,
   UpdateCheck,
   ProviderUsage,
@@ -305,6 +306,13 @@ export const api = {
       ? invoke<DiagnosticCheck[]>('run_diagnostics')
       : previewMode()
         ? Promise.resolve<DiagnosticCheck[]>([])
+        : desktopOnly(),
+  /** The report the last run produced, so the tab opens where the user left it. */
+  lastDiagnostics: (): Promise<DiagnosticReport | null> =>
+    isTauri()
+      ? invoke<DiagnosticReport | null>('last_diagnostics')
+      : previewMode()
+        ? Promise.resolve(null)
         : desktopOnly(),
   checkForUpdate: () =>
     isTauri()

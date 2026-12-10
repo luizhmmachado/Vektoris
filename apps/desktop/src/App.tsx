@@ -1,18 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
-import { AgentTelemetry } from './components/AgentTelemetry';
+import { AppRail } from './components/AppRail';
 import { ChatPanel } from './components/ChatPanel';
-import { CommandBar } from './components/CommandBar';
 import { CommitDialog } from './components/CommitDialog';
-import { DiffReview } from './components/DiffReview';
-import { Inspector } from './components/Inspector';
-import { Masthead } from './components/Masthead';
+import { ProjectsScreen } from './components/ProjectsScreen';
+import { PromptScreen } from './components/PromptScreen';
+import { ReviewScreen } from './components/ReviewScreen';
 import { SettingsDrawer, type SettingsTab } from './components/SettingsDrawer';
-import { StagedChanges } from './components/StagedChanges';
 import { StatusBar } from './components/StatusBar';
 import { TerminalDrawer, type TerminalHandle } from './components/TerminalDrawer';
-import { UtilityBar } from './components/UtilityBar';
 import { WelcomeScreen } from './components/WelcomeScreen';
+import { useTheme } from './lib/theme';
+import type { AppView } from './lib/views';
 import {
   api,
   isTauri,
@@ -31,13 +30,7 @@ import {
   onToast,
   onUsage,
 } from './lib/api';
-import {
-  findPatch,
-  nextPatchId,
-  nextPendingPatchId,
-  selectedHunkIds,
-  summarizePatches,
-} from './lib/review';
+import { findPatch, nextPatchId, nextPendingPatchId, selectedHunkIds } from './lib/review';
 import { runAgentTask } from './lib/cloud';
 import { projectContextBlock } from './lib/context';
 import { describeWait } from './lib/resume';
@@ -51,7 +44,6 @@ import type {
   ChatSessionSummary,
   CliConnection,
   CommitOutcome,
-  HunkDecision,
   ProjectContext,
   ProviderUsage,
   ToastEvent,
@@ -59,6 +51,11 @@ import type {
 
 /// How many stored transcripts the weekly usage report reads at most.
 const MAX_TRANSCRIPTS = 25;
+
+/** The folder name shown in the breadcrumb, e.g. "at-mail". */
+function projectLabel(root: string): string {
+  return root.split(/[\\/]/).filter(Boolean).pop() ?? 'projeto';
+}
 
 function toSummary(detail: ChatSessionDetail): ChatSessionSummary {
   return {
@@ -99,8 +96,15 @@ export function App() {
     commitCoAuthors: true,
   });
   const [viewMode, setViewMode] = useState<'split' | 'unified'>('split');
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  // Settings lives in the shell now, so the old sheet flag is only read by the
+  // shortcuts that used to open it.
+  const [settingsSheet] = useState(false);
+  // Which of the four Figma screens the window shows; settings is one of them.
+  const [view, setView] = useState<AppView>('projects');
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('providers');
+  // Light is the Figma design; dark keeps the palette the app already had, and
+  // the window starts by following the system.
+  const { theme, preference: themePreference, choose: chooseTheme } = useTheme();
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [terminalOutput, setTerminalOutput] = useState('');
   const terminalRef = useRef<TerminalHandle>(null);
@@ -163,7 +167,6 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastEvent | null>(null);
   const [command, setCommand] = useState('');
-  const [mode, setMode] = useState<'auto' | 'pinned'>('auto');
   const [bridgeStatus, setBridgeStatus] = useState<BridgeStatus | undefined>();
   const [cliConnections, setCliConnections] = useState<CliConnection[]>([]);
   const [usage, setUsage] = useState<ProviderUsage[]>([]);
@@ -459,12 +462,12 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!settingsOpen || settingsTab !== 'runtime') return;
+    if (!settingsSheet || settingsTab !== 'runtime') return;
     void api
       .bridgeStatus()
       .then(setBridgeStatus)
       .catch(() => undefined);
-  }, [settingsOpen, settingsTab]);
+  }, [settingsSheet, settingsTab]);
 
   const refreshConnections = useCallback(async (force?: boolean) => {
     try {
@@ -488,7 +491,7 @@ export function App() {
   // The Credentials and Runtime tabs poll while they are visible, so the meter
   // follows real consumption instead of a stale bootstrap snapshot.
   useEffect(() => {
-    if (!settingsOpen) return;
+    if (!settingsSheet) return;
     if (settingsTab !== 'credentials' && settingsTab !== 'runtime') return;
     let cancelled = false;
     // The first visit asks the CLIs for a real answer; the poll then reuses it.
@@ -504,7 +507,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [settingsOpen, settingsTab, refreshConnections, refreshUsage]);
+  }, [settingsSheet, settingsTab, refreshConnections, refreshUsage]);
 
   useEffect(() => {
     let unlisten: (() => void) | null = null;
@@ -525,7 +528,6 @@ export function App() {
   }, [toast]);
 
   const patches = payload?.patches ?? [];
-  const stats = useMemo(() => summarizePatches(patches), [patches]);
   const patch = useMemo(
     () => (selectedId === NO_PATCH ? null : findPatch(patches, selectedId)),
     [patches, selectedId],
@@ -629,26 +631,6 @@ export function App() {
     }
   }, [openWorkspacePath]);
 
-  const handleHunkDecision = (hunkId: string, decision: HunkDecision) => {
-    if (!patch) {
-      return;
-    }
-    // Approving the last hunk also marks the patch as approved, but the user still
-    // has to apply it, so keep the pane here and let the apply step advance. Denying
-    // every hunk rejects the patch, which should move on like the reject button.
-    const holdsAdvance = decision === 'approved';
-    if (holdsAdvance) {
-      suppressPendingAdvance.current += 1;
-    }
-    void runAction(async () => {
-      await api.decideHunk(patch.id, hunkId, decision);
-    }).finally(() => {
-      if (holdsAdvance) {
-        suppressPendingAdvance.current -= 1;
-      }
-    });
-  };
-
   const handlePatchDecision = (decision: 'approve' | 'deny' | 'reset') => {
     if (!patch) {
       return;
@@ -695,19 +677,6 @@ export function App() {
   // The chain is saved on every edit, so the new order applies to the very next prompt.
   // The applied patches of this session decide what a commit can include.
   const appliedPatches = useMemo(() => patches.filter((item) => item.appliedAt), [patches]);
-
-  const handleUndo = () => {
-    if (!patch) return;
-    const undoneId = patch.id;
-    void runAction(async () => {
-      await api.undoPatch(undoneId);
-      setSelectedId(undoneId);
-      setToast({
-        kind: 'info',
-        message: `${patch.filePath} voltou para como estava antes do patch`,
-      });
-    });
-  };
 
   const handleCommitted = (outcome: CommitOutcome) => {
     setCommitOpen(false);
@@ -889,9 +858,6 @@ export function App() {
             const saved = await api.rememberPreferences([entry]);
             if (saved.added > 0) setProjectContext(saved);
           },
-          ...(mode === 'pinned' && payload.workspace.task.providerId
-            ? { preferredProviderId: payload.workspace.task.providerId }
-            : {}),
           onDelta: (text, providerId) => {
             setStreaming((current) => ({ text: (current?.text ?? '') + text, providerId }));
           },
@@ -1035,6 +1001,15 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   });
 
+  // Where the phone reaches this desktop, printed under the sidebar menu.
+  const bridgeLabel = !bridgeStatus
+    ? null
+    : bridgeStatus.pairing
+      ? `${bridgeStatus.pairing.ip}:${bridgeStatus.pairing.port}`
+      : bridgeStatus.running
+        ? 'rede local'
+        : null;
+
   const hasWorkspace = Boolean(payload?.workspace.root);
 
   if (!payload) {
@@ -1047,126 +1022,147 @@ export function App() {
     );
   }
 
+  const connected = (bridgeStatus?.connectedClients ?? 0) > 0 || cliConnections.length > 0;
+  const openSettings = (section: 'providers' | 'runtime' | 'context' | 'computer') => {
+    setSettingsTab(section);
+    setView('settings');
+  };
+
   return (
     <div className="app-shell">
-      <UtilityBar
-        workspace={payload.workspace}
-        bridgeStatus={bridgeStatus}
-        onOpenWorkspace={() => void handleOpenWorkspace()}
-        onOpenChat={() => setCenterView('chat')}
-        onOpenSettings={() => {
-          setSettingsTab(credentials.some((item) => item.configured) ? 'providers' : 'guide');
-          setSettingsOpen(true);
-        }}
-        onOpenRuntime={() => {
-          setSettingsTab('runtime');
-          setSettingsOpen(true);
-        }}
+      <AppRail
+        view={view}
+        onView={setView}
+        connected={connected}
+        bridgeLabel={bridgeLabel}
+        theme={theme}
+        themePreference={themePreference}
+        onTheme={chooseTheme}
       />
 
-      <Masthead
-        workspace={payload.workspace}
-        stats={stats}
-        step={!hasWorkspace ? 1 : centerView === 'review' ? 3 : 2}
-        onStep={(step) => {
-          if (step === 1) {
-            void handleOpenWorkspace();
-            return;
-          }
-          setCenterView(step === 3 ? 'review' : 'chat');
-        }}
-      />
+      <div className="app-workspace">
+        <header className="context-bar">
+          <span className="context-path">
+            {view === 'projects'
+              ? 'Projetos'
+              : `${hasWorkspace ? projectLabel(payload.workspace.root) : 'Projetos'} / ${
+                  view === 'prompt' ? 'Prompt' : view === 'review' ? 'Revisão' : 'Configurações'
+                }`}
+          </span>
+          <span className="context-branch">Branch: {payload.workspace.branch || 'main'}</span>
+        </header>
 
-      {error ? (
-        <div className="error-banner mono">
-          <span>⚠ {error}</span>
-          <button type="button" className="mini-button" onClick={() => void refresh()}>
-            Tentar novamente
-          </button>
-        </div>
-      ) : null}
-
-      {!hasWorkspace ? (
-        <WelcomeScreen
-          recentWorkspaces={payload.recentWorkspaces}
-          busy={busy}
-          onOpenPath={(path) => void openWorkspacePath(path)}
-          onPickFolder={() => void handleOpenWorkspace()}
-        />
-      ) : (
-        <main className="review-grid">
-          <div className="left-column">
-            <StagedChanges
-              patches={patches}
-              selectedId={patch?.id ?? null}
-              onSelect={setSelectedId}
-            />
-            <AgentTelemetry
-              timeline={payload.timeline}
-              taskId={payload.workspace.task.id}
-              running={running || (isTauri() && payload.workspace.task.status === 'running')}
-              onOpenTerminal={() => setTerminalOpen(true)}
-            />
+        {error ? (
+          <div className="error-banner mono">
+            <span>⚠ {error}</span>
+            <button type="button" className="mini-button" onClick={() => void refresh()}>
+              Tentar novamente
+            </button>
           </div>
+        ) : null}
 
-          <div className="center-column">
-            <DiffReview
-              patch={patch}
-              total={patches.length}
-              viewMode={viewMode}
+        <main className="page-scroll">
+          {view === 'projects' ? (
+            <ProjectsScreen
+              recentWorkspaces={payload.recentWorkspaces}
               busy={busy}
-              onViewMode={setViewMode}
-              onHunkDecision={handleHunkDecision}
-              onPatchDecision={handlePatchDecision}
-              onApply={handleApply}
-              onUndo={handleUndo}
-              onCommit={() => setCommitOpen(true)}
-              onRequestEdit={() => {
-                if (patch) {
-                  setCommand(`Ajuste em ${patch.filePath}: `);
-                  setCenterView('chat');
-                }
+              currentRoot={payload.workspace.root}
+              bridgeLabel={bridgeLabel}
+              onOpenPath={(path) => {
+                void openWorkspacePath(path);
+                setView('prompt');
               }}
-              onNavigate={(direction) => {
-                if (patch) {
-                  setSelectedId(nextPatchId(patches, patch.id, direction));
-                }
+              onPickFolder={() => {
+                void handleOpenWorkspace();
+                setView('prompt');
               }}
             />
+          ) : null}
 
-            <CommandBar
+          {view === 'prompt' ? (
+            <PromptScreen
               value={command}
-              mode={mode}
               running={running}
               busy={busy}
-              sessionId={activeSessionId ?? payload.sessionId}
+              ready={hasWorkspace}
               onChange={setCommand}
-              onModeChange={setMode}
-              onSend={handleSendCommand}
-              onCancel={handleCancel}
-              {...(commandRequest
-                ? {
-                    placeholder: `${commandRequest.tool}: ${commandRequest.description.split('\n')[0]} — escreva “s” para autorizar, ou mandar outra coisa para recusar`,
-                  }
-                : {})}
+              onSend={() => {
+                handleSendCommand();
+                setView('review');
+              }}
+              onNeedProject={() => setView('projects')}
             />
-          </div>
+          ) : null}
 
-          <Inspector
-            patch={patch}
-            stats={stats}
-            workspace={payload.workspace}
-            chain={chain}
-            providers={payload.providers}
-            onOpenSettings={() => {
-              setSettingsTab('providers');
-              setSettingsOpen(true);
-            }}
-          />
+          {view === 'review' ? (
+            hasWorkspace ? (
+              <ReviewScreen
+                patches={patches}
+                selectedId={patch?.id ?? null}
+                busy={busy}
+                goal={payload.workspace.name}
+                viewMode={viewMode}
+                onSelect={setSelectedId}
+                onViewMode={setViewMode}
+                onDecision={(decision) => handlePatchDecision(decision)}
+                onApply={handleApply}
+                onNewPrompt={() => setView('prompt')}
+                onRequestEdit={() => {
+                  if (patch) {
+                    setCommand(`Ajuste em ${patch.filePath}: `);
+                  }
+                  setView('prompt');
+                }}
+              />
+            ) : (
+              <WelcomeScreen
+                recentWorkspaces={payload.recentWorkspaces}
+                busy={busy}
+                onOpenPath={(path) => void openWorkspacePath(path)}
+                onPickFolder={() => void handleOpenWorkspace()}
+              />
+            )
+          ) : null}
+
+          {view === 'settings' ? (
+            <SettingsDrawer
+              open
+              inline
+              tab={settingsTab}
+              providers={payload.providers}
+              freeCloudIds={payload.freeCloudIds}
+              chain={chain}
+              credentials={credentials}
+              busy={busy}
+              onTab={setSettingsTab}
+              onClose={() => setView('projects')}
+              onSaveChain={handleSaveChain}
+              onSaveCredential={handleSaveCredential}
+              onDeleteCredential={handleDeleteCredential}
+              onStartAuth={handleStartAuth}
+              onSaveCustomProvider={(input) =>
+                void runAction(async () => setPayload(await api.saveCustomProvider(input)))
+              }
+              onDeleteCustomProvider={(providerId) =>
+                void runAction(async () => setPayload(await api.deleteCustomProvider(providerId)))
+              }
+              bridgeStatus={bridgeStatus}
+              onBridgeStatus={setBridgeStatus}
+              cliConnections={cliConnections}
+              usage={usage}
+              usageRefreshing={usageRefreshing}
+              vaultPath={payload?.vaultPath}
+              backupPath={payload?.credentialsBackupPath}
+              usageRows={usageRows}
+              preferences={preferences}
+              onRefreshUsage={() => {
+                void refreshConnections();
+                void refreshUsage();
+              }}
+            />
+          ) : null}
         </main>
-      )}
 
-      {hasWorkspace ? (
         <StatusBar
           providerConnected={aiAvailable}
           {...(waiting ? { waitMessage: waiting.message } : {})}
@@ -1176,7 +1172,7 @@ export function App() {
           sessionId={activeSessionId ?? payload.sessionId}
           storage={storage}
         />
-      ) : null}
+      </div>
 
       <TerminalDrawer
         ref={terminalRef}
@@ -1200,42 +1196,7 @@ export function App() {
         onCancel={handleCancel}
       />
 
-      <SettingsDrawer
-        open={settingsOpen}
-        tab={settingsTab}
-        providers={payload.providers}
-        freeCloudIds={payload.freeCloudIds}
-        chain={chain}
-        credentials={credentials}
-        busy={busy}
-        onTab={setSettingsTab}
-        onClose={() => setSettingsOpen(false)}
-        onSaveChain={handleSaveChain}
-        onSaveCredential={handleSaveCredential}
-        onDeleteCredential={handleDeleteCredential}
-        onStartAuth={handleStartAuth}
-        onSaveCustomProvider={(input) =>
-          void runAction(async () => setPayload(await api.saveCustomProvider(input)))
-        }
-        onDeleteCustomProvider={(providerId) =>
-          void runAction(async () => setPayload(await api.deleteCustomProvider(providerId)))
-        }
-        bridgeStatus={bridgeStatus}
-        onBridgeStatus={setBridgeStatus}
-        cliConnections={cliConnections}
-        usage={usage}
-        usageRefreshing={usageRefreshing}
-        vaultPath={payload?.vaultPath}
-        backupPath={payload?.credentialsBackupPath}
-        usageRows={usageRows}
-        preferences={preferences}
-        onRefreshUsage={() => {
-          void refreshConnections();
-          void refreshUsage();
-        }}
-      />
-
-      {centerView === 'chat' && hasWorkspace ? (
+      {centerView === 'chat' ? (
         <div className="chat-overlay">
           <div className="chat-shell">
             <div className="chat-head">
@@ -1258,10 +1219,7 @@ export function App() {
               onSelectSession={handleSelectSession}
               onNewSession={handleNewSession}
               onDeleteSession={handleDeleteSession}
-              onOpenSettings={() => {
-                setSettingsTab(credentials.some((item) => item.configured) ? 'providers' : 'guide');
-                setSettingsOpen(true);
-              }}
+              onOpenSettings={() => openSettings('providers')}
               onSuggestion={(suggestion) => {
                 void sendPrompt(suggestion);
               }}

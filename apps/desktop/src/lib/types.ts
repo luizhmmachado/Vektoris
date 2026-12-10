@@ -180,6 +180,11 @@ export interface ProviderUsageWindow {
 
 export type DiagnosticStatus = 'ok' | 'warn' | 'fail' | 'info';
 
+export interface DiagnosticReport {
+  checkedAt: string;
+  checks: DiagnosticCheck[];
+}
+
 export interface DiagnosticCheck {
   id: string;
   label: string;

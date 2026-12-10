@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { api } from '../lib/api';
 import type { DiagnosticCheck, DiagnosticStatus } from '../lib/types';
@@ -35,6 +35,25 @@ export function DiagnosticsPanel() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  /** When the run on screen happened; null while nothing has run yet. */
+  const [checkedAt, setCheckedAt] = useState<string | null>(null);
+
+  // Opening the tab again — or the app — shows the last answer instead of an
+  // empty panel: the result is a fact about the machine, not scratch state.
+  useEffect(() => {
+    let alive = true;
+    void api
+      .lastDiagnostics()
+      .then((report) => {
+        if (!alive || !report) return;
+        setChecks(report.checks);
+        setCheckedAt(report.checkedAt);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const run = async () => {
     setBusy(true);
@@ -42,6 +61,7 @@ export function DiagnosticsPanel() {
     setCopied(false);
     try {
       setChecks(await api.runDiagnostics());
+      setCheckedAt(new Date().toISOString());
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -68,6 +88,11 @@ export function DiagnosticsPanel() {
           <span className="mono chain-meta">
             Confere versão, chaves, logins de terminal, conexão com o celular e internet.
           </span>
+          {checkedAt ? (
+            <span className="mono chain-meta">
+              último resultado: {new Date(checkedAt).toLocaleString('pt-BR')}
+            </span>
+          ) : null}
         </div>
         <div className="runtime-actions">
           <button type="button" className="bar-button" disabled={busy} onClick={() => void run()}>

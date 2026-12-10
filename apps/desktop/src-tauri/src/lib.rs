@@ -88,6 +88,7 @@ pub fn run() {
             commands::import_credentials,
             commands::open_data_dir,
             diagnostics::run_diagnostics,
+            diagnostics::last_diagnostics,
             updater::check_for_update,
             runtime_status::cli_connections,
             runtime_status::provider_usage,

@@ -4,7 +4,7 @@
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 use vektoris_core::inspect_cli_connections;
 
@@ -13,7 +13,7 @@ use crate::cloud::KEY_SENTINEL;
 use crate::providers::provider_ids_requiring_api_key;
 use crate::state::AppState;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiagnosticCheck {
     /// Stable id so the UI can group and translate the line.
@@ -21,6 +21,21 @@ pub struct DiagnosticCheck {
     pub label: String,
     pub status: String,
     pub detail: String,
+}
+
+/// The last report, kept next to the app data so closing the drawer or the
+/// app does not throw away what the user just asked for.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticReport {
+    pub checked_at: String,
+    pub checks: Vec<DiagnosticCheck>,
+}
+
+const LAST_REPORT_FILE: &str = "diagnostics-last.json";
+
+fn report_path(state: &AppState) -> std::path::PathBuf {
+    state.inner.data_dir.join(LAST_REPORT_FILE)
 }
 
 fn check(id: &str, label: &str, status: &str, detail: impl Into<String>) -> DiagnosticCheck {
@@ -178,7 +193,24 @@ pub async fn run_diagnostics(
     checks.push(cli_check());
     checks.push(bridge_check(&hub));
     checks.push(network_check().await);
+    let report = DiagnosticReport {
+        checked_at: chrono::Utc::now().to_rfc3339(),
+        checks: checks.clone(),
+    };
+    // A report that cannot be saved is still a valid answer on screen: the
+    // user asked for the checks, not for the bookmark.
+    if let Ok(json) = serde_json::to_string_pretty(&report) {
+        let _ = std::fs::write(report_path(&state), format!("{json}\n"));
+    }
     Ok(checks)
+}
+
+/// What the last run found, so the tab opens with the answer it had before.
+#[tauri::command(rename_all = "camelCase")]
+pub fn last_diagnostics(state: State<'_, AppState>) -> Option<DiagnosticReport> {
+    std::fs::read_to_string(report_path(&state))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
 }
 
 /// Plain text so the user can paste it into a message without extra work.
@@ -192,4 +224,22 @@ pub fn render_report(checks: &[DiagnosticCheck]) -> String {
         ));
     }
     lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_report_reads_back_as_the_same_checks() {
+        let report = DiagnosticReport {
+            checked_at: "2026-12-10T14:00:00Z".to_string(),
+            checks: vec![check("version", "Versão", "info", "Vektoris 1.3.0")],
+        };
+        let text = serde_json::to_string(&report).expect("serializes");
+        let read: DiagnosticReport = serde_json::from_str(&text).expect("parses");
+        assert_eq!(read.checked_at, report.checked_at);
+        assert_eq!(read.checks[0].id, "version");
+        assert_eq!(read.checks[0].detail, "Vektoris 1.3.0");
+    }
 }

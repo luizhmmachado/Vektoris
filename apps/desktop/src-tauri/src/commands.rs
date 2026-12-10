@@ -177,7 +177,9 @@ fn push_timeline(state: &AppState, entry: TimelineEntry) {
 #[tauri::command]
 pub async fn bootstrap(state: State<'_, AppState>) -> Result<BootstrapPayload, String> {
     let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || state.bootstrap())
+    // The project that was open comes back with it: its context and memory
+    // files are the settings the user expects to find where they left them.
+    tauri::async_runtime::spawn_blocking(move || state.restore_last_workspace())
         .await
         .map_err(|error| error.to_string())?
 }

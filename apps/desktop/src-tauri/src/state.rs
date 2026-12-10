@@ -401,6 +401,33 @@ impl AppState {
         self.bootstrap()
     }
 
+    /// Reopens the project that was open when the app last closed.
+    ///
+    /// `context.md` and `memory.md` live inside the project, so an app that
+    /// starts on an empty workspace looks like it forgot everything the user
+    /// configured. A project that no longer exists falls through to the empty
+    /// workspace instead of blocking startup.
+    pub fn restore_last_workspace(&self) -> Result<BootstrapPayload, String> {
+        let already_open = self
+            .lock_workspace()
+            .map(|workspace| !workspace.root.as_os_str().is_empty())
+            .unwrap_or(false);
+        if !already_open {
+            let last = self
+                .inner
+                .recent_workspaces
+                .lock()
+                .ok()
+                .and_then(|recent| pick_existing(&recent));
+            if let Some(path) = last {
+                if let Ok(payload) = self.open_workspace(&path) {
+                    return Ok(payload);
+                }
+            }
+        }
+        self.bootstrap()
+    }
+
     pub fn bootstrap(&self) -> Result<BootstrapPayload, String> {
         let workspace = self.lock_workspace()?.view();
         let chain = self.lock_chain()?.clone();
@@ -745,6 +772,12 @@ fn load_chain(data_dir: &Path) -> ChainConfig {
     chain
 }
 
+/// The first recent project that still exists, most recent first. A folder
+/// the user deleted or moved is skipped instead of aborting the restore.
+fn pick_existing(recent: &[String]) -> Option<String> {
+    recent.iter().find(|path| Path::new(path).is_dir()).cloned()
+}
+
 fn load_recent_workspaces(data_dir: &Path) -> Vec<String> {
     fs::read_to_string(data_dir.join("recent-workspaces.json"))
         .ok()
@@ -825,5 +858,57 @@ impl AppState {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_most_recent_project_that_still_exists_is_the_one_restored() {
+        let root = std::env::temp_dir().join(format!(
+            "vektoris-restore-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let kept = root.join("kept");
+        fs::create_dir_all(&kept).expect("temp dir");
+        let recent = vec![
+            root.join("apagado").to_string_lossy().to_string(),
+            kept.to_string_lossy().to_string(),
+        ];
+        assert_eq!(
+            pick_existing(&recent),
+            Some(kept.to_string_lossy().to_string())
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The Runtime tab writes through `set_allow_any_project`; a restart has
+    /// to read that same file back, or the phone silently loses the setting.
+    #[test]
+    fn the_project_switch_setting_survives_a_restart() {
+        let saved = BridgeSettings {
+            allow_any_project: true,
+        };
+        let text = serde_json::to_string_pretty(&saved).expect("serializes");
+        assert!(
+            text.contains("allowAnyProject"),
+            "camelCase on disk: {text}"
+        );
+        let read: BridgeSettings = serde_json::from_str(&text).expect("parses");
+        assert!(read.allow_any_project);
+        // A file from an older build without the field keeps the safe default.
+        let fallback: BridgeSettings = serde_json::from_str("{}").expect("parses");
+        assert!(!fallback.allow_any_project);
+    }
+
+    #[test]
+    fn a_list_of_missing_projects_restores_nothing() {
+        assert_eq!(
+            pick_existing(&["/nao/existe/um".to_string(), "/nao/existe/dois".to_string()]),
+            None
+        );
+        assert_eq!(pick_existing(&[]), None);
     }
 }

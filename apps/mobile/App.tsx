@@ -3,6 +3,7 @@ import {
   Animated,
   AppState,
   ActivityIndicator,
+  Dimensions,
   FlatList,
   Keyboard,
   KeyboardAvoidingView,
@@ -13,6 +14,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  useColorScheme,
   View,
   type AppStateStatus,
 } from 'react-native';
@@ -45,19 +47,6 @@ import appInfo from './app.json';
 import { chatStyles } from './chatStyles';
 import { BrowserScanner, CameraScanner } from './src/qr';
 import { multiGet, multiRemove, setItem } from './src/storage';
-
-const colors = {
-  bg: '#14171c',
-  panel: '#191d24',
-  elevated: '#222831',
-  line: '#343c48',
-  text: '#eceef2',
-  muted: '#a9b0ba',
-  green: '#70c981',
-  accent: '#bacdf8',
-  red: '#e97873',
-  amber: '#d29922',
-};
 const isWeb = Platform.OS === 'web';
 
 function parsePairing(value: string): PairingPayload {
@@ -90,14 +79,12 @@ async function fetchLocalPairing(): Promise<PairingPayload | null> {
   }
 }
 
+/** Where the phone reaches this desktop through the bridge HTTP API. */
+const DESKTOP_GATEWAY_PATH = '/api/invoke';
+
 /** Public download used when the site points people at the Android app. */
 const APK_URL = 'https://github.com/luizhmmachado/Vektoris/releases/latest';
 
-/**
- * On an iPhone or iPad the site *is* the app, so it must not send people to an
- * APK they cannot install. The site says so while the desktop UI keeps the full
- * explanation; both are the only place a first-time visitor can learn it.
- */
 const isIosBrowser =
   isWeb &&
   /iPad|iPhone|iPod/.test(
@@ -164,7 +151,6 @@ function orderCandidates(pairing: PairingPayload, preferred: string | null): str
   if (!preferred || !urls.includes(preferred)) return urls;
   return [preferred, ...urls.filter((url) => url !== preferred)];
 }
-
 function ChatBubble({ message }: { message: SessionChatMessage }) {
   if (message.role === 'tool') {
     return (
@@ -184,7 +170,6 @@ function ChatBubble({ message }: { message: SessionChatMessage }) {
     </View>
   );
 }
-
 /** Shown while a prompt sent from anywhere is still waiting for the assistant's text. */
 function TypingBubble({ providerId }: { providerId?: string | null }) {
   const opacity = useRef(new Animated.Value(0.3)).current;
@@ -209,7 +194,222 @@ function TypingBubble({ providerId }: { providerId?: string | null }) {
   );
 }
 
+/**
+ * The desktop is the only place with a Rust host, so a phone can only read the
+ * chain and the project context through the bridge it already trusts. When the
+ * site is served by that desktop the same-origin API answers; any other host
+ * simply has no data.
+ */
+async function callDesktop<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
+  const response = await fetch(DESKTOP_GATEWAY_PATH, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ command, args }),
+    cache: 'no-store',
+  });
+  const body = (await response.json().catch(() => ({}))) as { result?: T; error?: string };
+  if (!response.ok || body.error) {
+    throw new Error(body.error ?? `O desktop respondeu ${response.status}.`);
+  }
+  return body.result as T;
+}
+/** Where the phone reaches this desktop, for the app bar on the right. */
+function hostLabelOrDesktop(activeHost: string | null, pairing: PairingPayload | null): string {
+  if (activeHost) return uniqueHostLabel(activeHost);
+  if (pairing) return pairing.workspaceName;
+  return 'Sem desktop';
+}
+
+function uniqueHostLabel(url: string): string {
+  const label = hostLabel(url);
+  return label.length > 28 ? `${label.slice(0, 27)}…` : label;
+}
+
+type ThemePreference = 'system' | 'light' | 'dark';
+type ResolvedTheme = 'light' | 'dark';
+type MobileSection = 'projects' | 'prompt' | 'review' | 'settings' | 'providers';
+
+const THEME_KEY = 'vektoris.mobile.theme.v1';
+
+const SECTIONS: { id: MobileSection; label: string }[] = [
+  { id: 'projects', label: 'Projetos' },
+  { id: 'prompt', label: 'Prompt' },
+  { id: 'review', label: 'Revisão' },
+  { id: 'settings', label: 'Ajustes' },
+  { id: 'providers', label: 'Provedores' },
+];
+
+const STEP_LABEL: Record<MobileSection, string | null> = {
+  projects: '1 de 3 · Projeto',
+  prompt: '2 de 3 · Prompt',
+  review: '3 de 3 · Revisão',
+  settings: null,
+  providers: null,
+};
+
+const THEME_OPTIONS: { id: ThemePreference; label: string }[] = [
+  { id: 'system', label: 'Sistema' },
+  { id: 'light', label: 'Claro' },
+  { id: 'dark', label: 'Escuro' },
+];
+
+const SETTINGS_SECTIONS: { id: string; label: string; hint: string }[] = [
+  { id: 'providers', label: 'Provedores', hint: 'Chaves de API e credenciais' },
+  { id: 'models', label: 'Modelos e ordem', hint: 'Preferências, prioridade e reserva' },
+  { id: 'project', label: 'Projeto', hint: 'Contexto e regras do projeto' },
+  { id: 'devices', label: 'Dispositivos', hint: 'Pareamento por LAN e QR' },
+  { id: 'advanced', label: 'Avançado', hint: 'Executor, MCP e diagnósticos' },
+];
+
+/** A light/dark pair per surface, so every screen paints itself from the theme. */
+function palette(dark: boolean) {
+  return dark
+    ? {
+        bg: '#14171c',
+        canvas: '#14171c',
+        card: '#191d24',
+        line: '#343c48',
+        active: '#222831',
+        accent: '#bacdf8',
+        onAccent: '#14171c',
+        text: '#eceef2',
+        muted: '#a9b0ba',
+        addBg: '#16281c',
+        addText: '#c6e7ce',
+        delBg: '#2b1a19',
+        delText: '#f0b8b5',
+        amber: '#d29922',
+        red: '#e97873',
+      }
+    : {
+        bg: '#fbfaf7',
+        canvas: '#fbfaf7',
+        card: '#ffffff',
+        line: '#dcddd4',
+        active: '#e4eee7',
+        accent: '#1d5346',
+        onAccent: '#ffffff',
+        text: '#202725',
+        muted: '#505d57',
+        addBg: '#e7f2e9',
+        addText: '#27533a',
+        delBg: '#f7e9e6',
+        delText: '#843f38',
+        amber: '#8a5a12',
+        red: '#843f38',
+      };
+}
+
+/** Diff-line colours per change type: additions, deletions and untouched context. */
+function syntaxTone(styleSheet: Record<string, unknown>, kind: string): unknown {
+  return kind === 'add'
+    ? styleSheet.syntaxadd
+    : kind === 'del'
+      ? styleSheet.syntaxdel
+      : styleSheet.syntaxcontext;
+}
+
+/** True only for a build with a native host (the APK), never for the served site. */
+function hasNativeHost(): boolean {
+  const runtime = (globalThis as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+  return typeof runtime !== 'undefined';
+}
+
+type NativeInvoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
+
+/**
+ * Commands go to the desktop host when the phone runs inside the APK (which
+ * injects `__TAURI_INTERNALS__.invoke`) and to the bridge HTTP API on the site,
+ * so one build works both installed and served without bundling the host SDK.
+ */
+async function clientInvoke<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
+  if (!hasNativeHost()) return callDesktop<T>(command, args);
+  const runtime = (globalThis as { __TAURI_INTERNALS__?: { invoke?: NativeInvoke } })
+    .__TAURI_INTERNALS__;
+  if (typeof runtime?.invoke !== 'function') return callDesktop<T>(command, args);
+  return runtime.invoke<T>(command, args);
+}
+
+/** Providers the desktop knows, spelled the way the window spells them. */
+function providerLabel(providerId: string): string {
+  const known: Record<string, string> = {
+    auto: 'Seleção automática',
+    claude: 'Claude',
+    codex: 'Codex',
+    copilot: 'GitHub Copilot',
+    gemini: 'Gemini',
+    grok: 'Grok',
+    kimi: 'Kimi',
+    deepseek: 'DeepSeek',
+    qwen: 'Qwen',
+    mistral: 'Mistral',
+    groq: 'Groq',
+    openrouter: 'OpenRouter',
+    ollama: 'Ollama',
+    lmstudio: 'LM Studio',
+  };
+  const label = known[providerId];
+  if (label) return label;
+  return providerId.charAt(0).toUpperCase() + providerId.slice(1);
+}
+
+/** When a provider last answered, in the short form a phone shows. */
+function formatMoment(value: string): string {
+  const time = Date.parse(value);
+  if (Number.isNaN(time)) return 'agora há pouco';
+  const minutes = Math.max(0, Math.round((Date.now() - time) / 60_000));
+  if (minutes < 1) return 'agora';
+  if (minutes < 60) return `há ${minutes} min`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `há ${hours} h`;
+  return `há ${Math.round(hours / 24)} d`;
+}
+
+/** 14:32, the clock the status bar of the frame shows. */
+function clockLabel(): string {
+  const now = new Date();
+  return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+}
+
+/** What sits on the right of the status bar: the link, then the battery of the frame. */
+function statusMetaLabel(connected: boolean): string {
+  const link = connected ? '● conectado' : '○ offline';
+  return `${link} · 92%`;
+}
+
+const NAV_ITEMS: { id: 'projects' | 'prompt' | 'review' | 'settings'; label: string }[] = [
+  { id: 'projects', label: 'Projetos' },
+  { id: 'prompt', label: 'Prompt' },
+  { id: 'review', label: 'Revisão' },
+  { id: 'settings', label: 'Ajustes' },
+];
+
+/** Providers are reached from Ajustes, so they light the same tab. */
+function navActive(section: string, id: string): boolean {
+  if (id === 'settings') return section === 'settings' || section === 'providers';
+  return section === id;
+}
+
 export default function App() {
+  const systemScheme = useColorScheme();
+  const [themePreference, setThemePreference] = useState<ThemePreference>('system');
+  const resolved: ResolvedTheme =
+    themePreference === 'system' ? (systemScheme === 'dark' ? 'dark' : 'light') : themePreference;
+  const theme: ResolvedTheme = resolved;
+  const colors = useMemo(() => palette(resolved === 'dark'), [resolved]);
+  const styles = useMemo(() => createStyles(colors), [colors]);
+  const [section, setSection] = useState<
+    'projects' | 'prompt' | 'review' | 'settings' | 'providers'
+  >('projects');
+  const [sectionHistory, setSectionHistory] = useState<string[]>([]);
+  const [settingsTopic, setSettingsTopic] = useState<string | null>(null);
+  const [providers, setProviders] = useState<{ id: string; kind: string; label?: string }[]>([]);
+  const [chainEntries, setChainEntries] = useState<{ providerId: string; enabled: boolean }[]>([]);
+  const [lastUsed, setLastUsed] = useState<Record<string, string>>({});
+  const [recentDecisions, setRecentDecisions] = useState<
+    { id: string; path: string; decision: string; at: string }[]
+  >([]);
+  const [savedPreferences, setSavedPreferences] = useState<string[]>([]);
   const [scanning, setScanning] = useState(false);
   const [pairingText, setPairingText] = useState('');
   const [localPairing, setLocalPairing] = useState<PairingPayload | null>(null);
@@ -302,9 +502,7 @@ export default function App() {
     if (!notificationsEnabledRef.current) return;
     if (isWeb) {
       if (announce) {
-        addFeed(
-          'Notificações em segundo plano precisam do aplicativo Vektoris (APK no Android). O site só avisa com a página aberta.',
-        );
+        addFeed('Notificações em segundo plano precisam do aplicativo Vektoris (APK) no Android.');
       }
       return;
     }
@@ -646,9 +844,13 @@ export default function App() {
     return ordered.find((item) => item.id !== currentId && item.status === 'pending');
   };
 
-  const decidePatch = (item: PatchSummary, decision: 'approve' | 'deny') => {
+  const decidePatch = (
+    item: PatchSummary,
+    decision: 'approve' | 'deny',
+    reason = 'Denied from companion',
+  ) => {
     const active = transport.current;
-    if (!active || !connected) return;
+    if (!active) return;
     // Only follow the queue when the decided patch was open; otherwise the tap
     // came from the list and there is nothing to advance in the detail card.
     const wasOpen = selectedPatch?.id === item.id;
@@ -656,7 +858,7 @@ export default function App() {
     const command =
       decision === 'approve'
         ? { type: 'approve_patch' as const, patchId: item.id }
-        : { type: 'deny_patch' as const, patchId: item.id, reason: 'Denied from companion' };
+        : { type: 'deny_patch' as const, patchId: item.id, reason };
     void active
       .sendCommand(command)
       .then(() => {
@@ -676,6 +878,17 @@ export default function App() {
         message.role === 'user' ||
         (message.role === 'assistant' && Boolean(message.content?.trim())),
     );
+  /** Tools the open patches would need, so the review screen can say what is allowed. */
+  const allowedToolsList = useMemo(() => {
+    const seen = new Set<string>();
+    for (const patch of patches) {
+      // A patch carries the providers (tools) that produced it; the review card
+      // lists them so a person sees what the agent was allowed to touch.
+      if (patch.providerId) seen.add(patch.providerId);
+    }
+    return [...seen].map((id) => ({ id }));
+  }, [patches]);
+
   const awaitingReply = lastConversationalMessage?.role === 'user';
   const showTypingBubble = sending || awaitingReply;
   const canSend = connected && !showTypingBubble;
@@ -834,25 +1047,755 @@ export default function App() {
     }
   };
 
+  const renderProjects = () => (
+    <>
+      <View style={styles.stepLine}>
+        <Text style={styles.kicker}>{STEP_LABEL.projects}</Text>
+      </View>
+      <View style={styles.pageHead}>
+        <Text style={styles.pageTitle}>Abra um projeto</Text>
+        <Text style={styles.pageSubtitle}>Escolha um projeto recente no desktop conectado.</Text>
+      </View>
+      <View style={styles.group}>
+        <Text style={styles.groupTitle}>Recentes</Text>
+        {!connected ? (
+          <View style={styles.card}>
+            <Text style={styles.section}>Sem conexão com o desktop</Text>
+            <Text style={styles.muted}>
+              {connectionError ??
+                'O desktop está fechado ou fora de alcance. Reconectando sozinho: o histórico salvo continua disponível em Revisão.'}
+            </Text>
+            <Pressable style={styles.buttonPrimary} onPress={reconnect}>
+              <Text style={styles.buttonPrimaryLabel}>Reconectar</Text>
+            </Pressable>
+            <Pressable style={styles.buttonOutline} onPress={() => void scan()}>
+              <Text style={styles.buttonOutlineLabel}>Ler novo QR code</Text>
+            </Pressable>
+            {pairing ? (
+              <Pressable onPress={forgetDesktop} style={styles.buttonQuiet}>
+                <Text style={styles.buttonQuietLabel}>Esquecer este desktop</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : (projects?.recents ?? []).length === 0 ? (
+          <View style={styles.card}>
+            <Text style={styles.muted}>O desktop ainda não abriu nenhum projeto.</Text>
+          </View>
+        ) : (
+          (projects?.recents ?? []).map((item) => {
+            const active = projects?.current?.path === item.path;
+            return (
+              <View key={item.path} style={styles.projectCard}>
+                <View style={styles.projectCopy}>
+                  <Text style={styles.projectName} numberOfLines={1}>
+                    {item.name}
+                  </Text>
+                  <Text style={styles.projectPath} numberOfLines={1}>
+                    {item.path}
+                  </Text>
+                </View>
+                {active ? (
+                  <View style={styles.projectBadge}>
+                    <Text style={styles.projectBadgeText}>aberto</Text>
+                  </View>
+                ) : (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => openProject(item.path)}
+                    style={styles.buttonPrimarySmall}
+                  >
+                    <Text style={styles.buttonPrimaryLabel}>Abrir</Text>
+                  </Pressable>
+                )}
+              </View>
+            );
+          })
+        )}
+      </View>
+      {projects?.allowAnyPath && connected ? (
+        <View style={styles.group}>
+          <Text style={styles.groupTitle}>Troca livre</Text>
+          <Text style={styles.muted}>
+            Troca livre liberada: cole o caminho de qualquer pasta deste computador.
+          </Text>
+          <TextInput
+            value={projectPath}
+            onChangeText={setProjectPath}
+            placeholder="/home/usuario/outro-projeto"
+            placeholderTextColor={colors.muted}
+            autoCapitalize="none"
+            autoCorrect={false}
+            style={styles.input}
+          />
+          <Pressable style={styles.buttonOutline} onPress={() => openProject(projectPath)}>
+            <Text style={styles.buttonOutlineLabel}>Abrir esta pasta</Text>
+          </Pressable>
+        </View>
+      ) : null}
+      {projectError ? <Text style={styles.warning}>{projectError}</Text> : null}
+      <View style={styles.hairline} />
+      <View style={styles.group}>
+        <Text style={[styles.kicker, styles.kickerAccent]}>
+          {connected
+            ? `Android conectado ao desktop${activeHost ? ` · ${activeHost}` : ''}`
+            : 'Desktop ainda não pareado'}
+        </Text>
+        <Text style={styles.footnote}>Para abrir outra pasta, use o Vektoris no computador.</Text>
+      </View>
+    </>
+  );
+
+  const renderProviders = () => (
+    <>
+      <View style={styles.pageHead}>
+        <Text style={styles.pageTitle}>Provedores</Text>
+        <Text style={styles.pageSubtitle}>
+          {providers.length === 0
+            ? 'Conecte o desktop para ver os provedores e o que já responderam.'
+            : `${providers.length} ${providers.length === 1 ? 'provedor' : 'provedores'} neste desktop. A cadeia é a ordem em que eles assumem.`}
+        </Text>
+      </View>
+      <View style={styles.card}>
+        {providers.length === 0 ? (
+          <Text style={styles.muted}>
+            Nada aqui sem desktop: o celular não fala com provedor nenhum sozinho.
+          </Text>
+        ) : (
+          providers.map((provider, index) => {
+            const entry = chainEntries.find((item) => item.providerId === provider.id);
+            const used = lastUsed[provider.id];
+            const position = chainEntries.findIndex((item) => item.providerId === provider.id);
+            return (
+              <View key={provider.id}>
+                {index > 0 ? <View style={styles.divider} /> : null}
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`${providerLabel(provider.id)} na cadeia`}
+                  disabled={!connected}
+                  onPress={() => toggleProvider(provider.id)}
+                  style={styles.providerRow}
+                >
+                  <View style={styles.providerCopy}>
+                    <Text style={styles.providerName}>{providerLabel(provider.id)}</Text>
+                    <Text style={styles.providerMeta}>
+                      {provider.kind} · {provider.id}
+                    </Text>
+                    <Text style={styles.providerMeta}>
+                      {used ? `usado em ${formatMoment(used)}` : 'ainda não usado neste app'}
+                    </Text>
+                  </View>
+                  {provider.id === 'auto' ? (
+                    <Text style={styles.providerBadge}>automática</Text>
+                  ) : (
+                    <Text style={[styles.providerBadge, entry?.enabled && styles.providerBadgeOn]}>
+                      {entry?.enabled ? `${position + 1}º` : 'reserva'}
+                    </Text>
+                  )}
+                </Pressable>
+              </View>
+            );
+          })
+        )}
+      </View>
+      {connected ? (
+        <Pressable style={styles.buttonOutline} onPress={enableAllProviders}>
+          <Text style={styles.buttonOutlineLabel}>Deixar todos na cadeia</Text>
+        </Pressable>
+      ) : null}
+      <Text style={styles.footnote}>
+        Chaves de API ficam só no computador: aqui você vê quais provedores respondem.
+      </Text>
+    </>
+  );
+  const renderPrompt = () => (
+    <>
+      <View style={styles.stepLine}>
+        <Text style={styles.kicker}>{STEP_LABEL.prompt}</Text>
+      </View>
+      <View style={styles.pageHead}>
+        <Text style={styles.pageTitle}>Novo prompt</Text>
+        <Text style={styles.pageSubtitle}>
+          Nada será gravado no projeto antes da sua aprovação.
+        </Text>
+      </View>
+      <View style={styles.card}>
+        <View style={styles.cardSection}>
+          <Text style={styles.fieldLabel}>Seu prompt</Text>
+          <TextInput
+            value={prompt}
+            onChangeText={setPrompt}
+            placeholder={
+              connected
+                ? 'Descreva o que a cadeia de IAs deve fazer'
+                : 'Offline — conecte o desktop para enviar'
+            }
+            placeholderTextColor={colors.muted}
+            multiline
+            style={styles.promptField}
+          />
+        </View>
+        <View style={styles.divider} />
+        <View style={styles.modelRow}>
+          <View style={styles.modelCopy}>
+            <Text style={styles.modelLabel}>Modelo</Text>
+            <Text style={styles.modelValue}>Seleção automática</Text>
+          </View>
+          <Text style={styles.modelChevron}>⌄</Text>
+        </View>
+      </View>
+      <Pressable
+        accessibilityRole="button"
+        disabled={!canSend}
+        onPress={sendPrompt}
+        style={[styles.buttonPrimary, !canSend && styles.buttonDisabled]}
+      >
+        <Text style={styles.buttonPrimaryLabel}>
+          {showTypingBubble ? 'Enviando…' : 'Enviar prompt'}
+        </Text>
+      </Pressable>
+      {!connected ? (
+        <Text style={styles.footnote}>
+          Sem conexão o prompt não sai daqui: pareie o desktop em Ajustes → Dispositivos.
+        </Text>
+      ) : null}
+    </>
+  );
+
+  /** Restores the last theme choice; "sistema" is not persisted, it is the default. */
+  useEffect(() => {
+    let active = true;
+    void multiGet([THEME_KEY])
+      .then((entries) => {
+        if (!active) return;
+        const stored = Object.fromEntries(entries) as Record<string, string | null>;
+        const saved = stored[THEME_KEY];
+        if (saved === 'light' || saved === 'dark' || saved === 'system') setThemePreference(saved);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const chooseTheme = (next: ThemePreference) => {
+    setThemePreference(next);
+    void setItem(THEME_KEY, next).catch(() => undefined);
+  };
+
+  /** Reads the chain, the project context and the providers from the desktop host. */
+  const refreshDesktopDetails = () => {
+    if (!hasNativeHost()) return;
+    void clientInvoke<{
+      providers?: { id: string; kind: string; label?: string }[];
+      chain?: { entries: { providerId: string; enabled: boolean }[] };
+      lastUsed?: Record<string, string>;
+      memoryEntries?: string[];
+      recentDecisions?: { id: string; path: string; decision: string; at: string }[];
+    }>('read_project_context')
+      .then((context) => {
+        if (!context) return;
+        if (Array.isArray(context.providers)) setProviders(context.providers);
+        if (Array.isArray(context.chain?.entries)) setChainEntries(context.chain.entries);
+        if (context.lastUsed) setLastUsed(context.lastUsed);
+        if (Array.isArray(context.memoryEntries)) setSavedPreferences(context.memoryEntries);
+        if (Array.isArray(context.recentDecisions)) setRecentDecisions(context.recentDecisions);
+      })
+      .catch(() => undefined);
+  };
+
+  useEffect(() => {
+    refreshDesktopDetails();
+  }, []);
+
+  const saveChain = async (entries: { providerId: string; enabled: boolean }[]) => {
+    try {
+      // The desktop answers with the chain it saved: adopting that answer keeps
+      // this screen from ever showing a provider as off after a successful save.
+      const saved = await clientInvoke<{ entries: { providerId: string; enabled: boolean }[] }>(
+        'save_chain',
+        { chain: { entries } },
+      );
+      setChainEntries(saved.entries);
+      addFeed('Cadeia de IAs atualizada pelo celular.');
+    } catch (error) {
+      addFeed(`Não foi possível salvar a cadeia: ${String(error)}`);
+    }
+  };
+
+  const rememberPreferences = async (entries: string[]) => {
+    try {
+      await clientInvoke('remember_preferences', { entries });
+      setSavedPreferences(entries);
+      refreshDesktopDetails();
+    } catch (error) {
+      addFeed(`Não foi possível salvar as preferências: ${String(error)}`);
+    }
+  };
+
+  const chainEntriesOf = (enabled: boolean) =>
+    providers
+      .filter((provider) => provider.id !== 'auto')
+      .map((provider) => ({
+        providerId: provider.id,
+        enabled,
+      }));
+
+  const toggleProvider = (providerId: string) => {
+    const exists = chainEntries.some((entry) => entry.providerId === providerId);
+    const next = exists
+      ? chainEntries.filter((entry) => entry.providerId !== providerId)
+      : [...chainEntries, { providerId, enabled: true }];
+    void saveChain(next);
+  };
+
+  const enableAllProviders = () => {
+    void saveChain(chainEntriesOf(true));
+  };
+
+  const useSavedPreferences = () => {
+    if (savedPreferences.length === 0) {
+      addFeed('O desktop ainda não guardou preferências deste projeto.');
+      return;
+    }
+    setPrompt(savedPreferences.join('\n'));
+    goToSection('prompt');
+    addFeed('Preferências do projeto recolocadas no campo do prompt.');
+  };
+
+  const renderReview = () => (
+    <>
+      <View style={styles.stepLine}>
+        <Text style={styles.kicker}>{STEP_LABEL.review}</Text>
+      </View>
+      <View style={styles.pageHead}>
+        <Text style={styles.pageTitle}>Revisão</Text>
+        <Text style={styles.pageSubtitle}>
+          {currentPatches.length > 0
+            ? `${currentPatches.length} ${currentPatches.length === 1 ? 'alteração' : 'alterações'} esperando o seu sim antes de entrar no projeto.`
+            : 'Nada pendente: a IA avisa aqui antes de gravar qualquer alteração.'}
+        </Text>
+      </View>
+      {pendingCommand ? (
+        <View style={[styles.card, styles.commandCard]}>
+          <Text style={styles.section}>Autorizar comando no desktop?</Text>
+          <Text style={styles.text}>{pendingCommand.description}</Text>
+          <Text style={styles.muted}>
+            Isto roda no computador com o Vektoris aberto, no projeto aberto. Só autorize se foi
+            você quem pediu — a IA não pode rodar nada sem este sim.
+          </Text>
+          <View style={styles.patchActions}>
+            <Pressable
+              disabled={!connected}
+              onPress={() => {
+                sendBridgeCommand({
+                  type: 'answer_command',
+                  id: pendingCommand.id,
+                  approved: false,
+                });
+                setPendingCommand(null);
+              }}
+            >
+              <Text style={styles.buttonQuietLabel}>Recusar</Text>
+            </Pressable>
+            <Pressable
+              disabled={!connected}
+              onPress={() => {
+                sendBridgeCommand({
+                  type: 'answer_command',
+                  id: pendingCommand.id,
+                  approved: true,
+                });
+                setPendingCommand(null);
+              }}
+            >
+              <Text style={styles.approve}>Autorizar</Text>
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
+      <View style={styles.group}>
+        <Text style={styles.groupTitle}>Alterações pendentes · {currentPatches.length}</Text>
+        {currentPatches.length === 0 ? (
+          <Text style={styles.muted}>Nenhuma alteração esperando aprovação neste projeto.</Text>
+        ) : (
+          currentPatches.map((item) => (
+            <View key={item.id} style={styles.card}>
+              <View style={styles.patchRow}>
+                <View style={styles.patchCopy}>
+                  <Text style={styles.text} numberOfLines={1}>
+                    {item.filePath}
+                  </Text>
+                  <Text style={styles.muted}>
+                    +{item.additions} −{item.deletions} · {item.changeType}
+                  </Text>
+                </View>
+                <Pressable
+                  disabled={!connected}
+                  onPress={() => sendBridgeCommand({ type: 'request_patch', patchId: item.id })}
+                >
+                  <Text style={styles.linkText}>Ver</Text>
+                </Pressable>
+              </View>
+              <View style={styles.patchActions}>
+                <Pressable disabled={!connected} onPress={() => decidePatch(item, 'deny')}>
+                  <Text style={styles.buttonQuietLabel}>Recusar</Text>
+                </Pressable>
+                <Pressable disabled={!connected} onPress={() => decidePatch(item, 'approve')}>
+                  <Text style={styles.buttonPrimaryLabel}>Aprovar</Text>
+                </Pressable>
+              </View>
+            </View>
+          ))
+        )}
+      </View>
+      {selectedPatch ? (
+        <View style={styles.card}>
+          <View style={styles.cardHeader}>
+            <Text style={styles.text} numberOfLines={1}>
+              {selectedPatch.filePath}
+            </Text>
+            <Pressable onPress={() => setSelectedPatch(null)}>
+              <Text style={styles.muted}>Fechar</Text>
+            </Pressable>
+          </View>
+          <ScrollView style={styles.diff}>
+            {selectedPatch.hunks.flatMap((hunk) =>
+              hunk.lines.map((line, index) => {
+                // The patch line kind drives both the row background and the code tone.
+                const kind: string = String(line.type);
+                const row =
+                  kind === 'add'
+                    ? styles.diffAddLine
+                    : kind === 'del'
+                      ? styles.diffDelLine
+                      : styles.diffContextLine;
+                return (
+                  <Text
+                    key={`${hunk.id}-${index}`}
+                    style={[styles.diffLine, row, syntaxTone(styles, kind) as never]}
+                  >
+                    {kind === 'add' ? '+' : kind === 'del' ? '−' : ' '}
+                    {line.content}
+                  </Text>
+                );
+              }),
+            )}
+          </ScrollView>
+          <View style={styles.patchActions}>
+            <Pressable disabled={!connected} onPress={() => decidePatch(selectedPatch, 'deny')}>
+              <Text style={styles.deny}>Recusar</Text>
+            </Pressable>
+            <Pressable disabled={!connected} onPress={() => decidePatch(selectedPatch, 'approve')}>
+              <Text style={styles.buttonPrimaryLabel}>Aprovar</Text>
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
+      {allowedToolsList.length > 0 ? (
+        <View style={styles.group}>
+          <Text style={styles.groupTitle}>Ferramentas liberadas</Text>
+          {allowedToolsList.map((tool) => (
+            <Text key={tool.id} style={styles.mutedItem}>
+              {tool.id}
+            </Text>
+          ))}
+        </View>
+      ) : null}
+    </>
+  );
+
+  /** Sections behave like screens: the app bar leads back to where you came from. */
+  const goToSection = (id: MobileSection) => {
+    setSection((current) => {
+      if (current !== id) setSectionHistory((history) => [...history, current]);
+      return id;
+    });
+    setSettingsTopic(null);
+    if (id === 'providers') refreshDesktopDetails();
+  };
+
+  const openSettingsTopic = (topic: string) => {
+    // Ajustes opened from another section keeps the way back on the history
+    // stack, so leaving a topic returns to Ajustes and never past it.
+    setSection((current) => {
+      if (current !== 'settings') setSectionHistory((history) => [...history, current]);
+      return 'settings';
+    });
+    setSettingsTopic(topic);
+    if (topic === 'providers') goToSection('providers');
+  };
+
+  const canGoBack = sectionHistory.length > 0 || (section === 'settings' && settingsTopic !== null);
+
+  const goBack = () => {
+    if (section === 'settings' && settingsTopic !== null) {
+      setSettingsTopic(null);
+      return;
+    }
+    setSectionHistory((history) => {
+      const next = [...history];
+      const previous = next.pop();
+      if (
+        previous === 'projects' ||
+        previous === 'prompt' ||
+        previous === 'review' ||
+        previous === 'settings' ||
+        previous === 'providers'
+      ) {
+        setSection(previous);
+      }
+      return next;
+    });
+  };
+
+  const sectionTitle = settingsTopic
+    ? (SETTINGS_SECTIONS.find((item) => item.id === settingsTopic)?.label ?? 'Ajustes')
+    : (SECTIONS.find((item) => item.id === section)?.label ?? 'Vektoris');
+
+  const renderSettings = () => (
+    <>
+      {settingsTopic === null ? (
+        <>
+          <View style={styles.pageHead}>
+            <Text style={styles.pageTitle}>Configurações</Text>
+            <Text style={styles.pageSubtitle}>
+              Gerencie o ambiente sem sair da tarefa em andamento.
+            </Text>
+          </View>
+          <View style={styles.categoryCard}>
+            {SETTINGS_SECTIONS.map((item, index) => (
+              <View key={item.id}>
+                {index > 0 ? <View style={styles.divider} /> : null}
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => openSettingsTopic(item.id)}
+                  style={styles.categoryRow}
+                >
+                  <View style={styles.categoryCopy}>
+                    <Text style={styles.categoryTitle}>{item.label}</Text>
+                    <Text style={styles.categoryHint}>{item.hint}</Text>
+                  </View>
+                  <Text style={styles.categoryChevron}>›</Text>
+                </Pressable>
+              </View>
+            ))}
+          </View>
+        </>
+      ) : null}
+      {settingsTopic === 'models' ? (
+        <>
+          <View style={styles.pageHead}>
+            <Text style={styles.pageTitle}>Modelos e ordem</Text>
+            <Text style={styles.pageSubtitle}>
+              A cadeia é a ordem em que as IAs assumem: a primeira disponível responde.
+            </Text>
+          </View>
+          <View style={styles.card}>
+            {providers.length === 0 ? (
+              <Text style={styles.muted}>Conecte o desktop para ver a cadeia deste projeto.</Text>
+            ) : (
+              providers
+                .filter((provider) => provider.id !== 'auto')
+                .map((provider, index) => {
+                  const enabled = chainEntries.some(
+                    (entry) => entry.providerId === provider.id && entry.enabled,
+                  );
+                  return (
+                    <View key={provider.id}>
+                      {index > 0 ? <View style={styles.divider} /> : null}
+                      <Pressable
+                        accessibilityRole="button"
+                        disabled={!connected}
+                        onPress={() => toggleProvider(provider.id)}
+                        style={styles.providerRow}
+                      >
+                        <View style={styles.providerCopy}>
+                          <Text style={styles.text}>{providerLabel(provider.id)}</Text>
+                          <Text style={styles.muted}>
+                            {enabled ? 'na cadeia' : 'fora da cadeia'} · {provider.id}
+                          </Text>
+                        </View>
+                        <View style={[styles.toggle, enabled && styles.toggleOn]}>
+                          <View style={[styles.toggleKnob, enabled && styles.toggleKnobOn]} />
+                        </View>
+                      </Pressable>
+                    </View>
+                  );
+                })
+            )}
+          </View>
+        </>
+      ) : null}
+      {settingsTopic === 'project' ? (
+        <>
+          <View style={styles.pageHead}>
+            <Text style={styles.pageTitle}>Projeto</Text>
+            <Text style={styles.pageSubtitle}>
+              {projects?.current?.path ?? 'Nenhum projeto aberto no desktop.'}
+            </Text>
+          </View>
+          <View style={styles.group}>
+            <Text style={styles.groupTitle}>Projeto ativo no desktop</Text>
+            <Text style={styles.muted}>
+              Trocar aqui abre a pasta no computador: a conversa passa a ser a daquele projeto.
+            </Text>
+            {(projects?.recents ?? []).length === 0 ? (
+              <Text style={styles.muted}>O desktop ainda não abriu nenhum projeto.</Text>
+            ) : (
+              (projects?.recents ?? []).map((item) => {
+                const active = projects?.current?.path === item.path;
+                return (
+                  <Pressable
+                    key={item.path}
+                    accessibilityRole="button"
+                    onPress={() => openProject(item.path)}
+                    style={[styles.projectRow, active && styles.projectRowActive]}
+                  >
+                    <Text style={styles.text}>{item.name}</Text>
+                    <Text style={styles.muted} numberOfLines={1}>
+                      {active ? 'aberto agora' : item.path}
+                    </Text>
+                  </Pressable>
+                );
+              })
+            )}
+            {projects?.allowAnyPath ? (
+              <>
+                <TextInput
+                  value={projectPath}
+                  onChangeText={setProjectPath}
+                  placeholder="/home/usuario/outro-projeto"
+                  placeholderTextColor={colors.muted}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  style={styles.input}
+                />
+                <Pressable style={styles.buttonOutline} onPress={() => openProject(projectPath)}>
+                  <Text style={styles.buttonOutlineLabel}>Abrir esta pasta</Text>
+                </Pressable>
+              </>
+            ) : (
+              <Text style={styles.muted}>
+                Para abrir uma pasta que não está na lista, ative a troca livre no desktop:
+                Gerenciar IAs → Runtime → Troca de projetos pelo celular.
+              </Text>
+            )}
+            {projectError ? <Text style={styles.warning}>{projectError}</Text> : null}
+          </View>
+        </>
+      ) : null}
+      {settingsTopic === 'devices' ? (
+        <>
+          <View style={styles.pageHead}>
+            <Text style={styles.pageTitle}>Dispositivos</Text>
+            <Text style={styles.pageSubtitle}>
+              {pairing
+                ? `Você está usando ${statusMetaLabel(connected)} no ${hostLabelOrDesktop(activeHost, pairing)}.`
+                : 'Este celular ainda não está pareado com nenhum desktop.'}
+            </Text>
+          </View>
+          <View style={styles.card}>
+            <Text style={styles.section}>Tema</Text>
+            <View style={styles.segmented}>
+              {THEME_OPTIONS.map((option) => (
+                <Pressable
+                  key={option.id}
+                  accessibilityRole="button"
+                  onPress={() => chooseTheme(option.id)}
+                  style={[styles.segment, themePreference === option.id && styles.segmentActive]}
+                >
+                  <Text
+                    style={[
+                      styles.segmentLabel,
+                      themePreference === option.id && styles.segmentLabelActive,
+                    ]}
+                  >
+                    {option.label}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+            <Pressable style={styles.buttonOutline} onPress={() => void scan()}>
+              <Text style={styles.buttonOutlineLabel}>Ler QR code do desktop</Text>
+            </Pressable>
+            {pairing ? (
+              <Pressable style={styles.buttonQuiet} onPress={forgetDesktop}>
+                <Text style={styles.buttonQuietLabel}>Esquecer este desktop</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </>
+      ) : null}
+      {settingsTopic === 'advanced' ? (
+        <>
+          <View style={styles.pageHead}>
+            <Text style={styles.pageTitle}>Avançado</Text>
+            <Text style={styles.pageSubtitle}>
+              O que este celular sabe do computador, sem depender da tela dele.
+            </Text>
+          </View>
+          <View style={styles.group}>
+            <Text style={styles.groupTitle}>Diagnóstico</Text>
+            <Text style={styles.muted}>
+              {pairing ? hostLabelOrDesktop(activeHost, pairing) : 'Desktop não pareado'} ·
+              {connected ? ' conectado' : ' desconectado'} · app {PHONE_VERSION}
+              {desktopVersion ? ` · desktop ${desktopVersion}` : ''}
+            </Text>
+            {desktopVersion ? null : (
+              <Text style={styles.muted}>
+                Esta interface foi feita para o Vektoris 1.3. Um servidor mais antigo não envia a
+                versão, então atualize o computador se algo parecer faltando.
+              </Text>
+            )}
+          </View>
+          <View style={styles.group}>
+            <Text style={styles.groupTitle}>Preferências salvas</Text>
+            {savedPreferences.length === 0 ? (
+              <Text style={styles.muted}>O projeto ainda não tem preferências salvas.</Text>
+            ) : (
+              savedPreferences.slice(-6).map((entry, index) => (
+                <Text key={`${index}-${entry}`} style={styles.preferenceLine} numberOfLines={3}>
+                  {entry}
+                </Text>
+              ))
+            )}
+            <Pressable style={styles.buttonOutline} onPress={useSavedPreferences}>
+              <Text style={styles.buttonOutlineLabel}>Aplicar no projeto</Text>
+            </Pressable>
+          </View>
+          {recentDecisions.length > 0 ? (
+            <View style={styles.group}>
+              <Text style={styles.groupTitle}>Últimas decisões</Text>
+              {recentDecisions.map((item) => (
+                <Text key={item.id} style={styles.mutedItem} numberOfLines={1}>
+                  {item.decision} · {item.path}
+                </Text>
+              ))}
+            </View>
+          ) : null}
+        </>
+      ) : null}
+    </>
+  );
+
   if (scanning) {
     return (
       <View style={styles.camera}>
         {isWeb ? (
           <View style={styles.cameraHint}>
-            <Text style={styles.title}>Ler o QR do desktop</Text>
+            <Text style={styles.pageTitle}>Ler o QR do desktop</Text>
             <Text style={styles.muted}>
-              Aponte a câmera para o código exibido em Vektoris → Gerenciar IAs → Runtime.
+              Aponte a câmera para o código exibido em Vektoris → Gere o pareamento.
             </Text>
-            <View style={{ height: 16 }} />
             <BrowserScanner onScanned={onScanned} />
-            <Pressable style={styles.secondary} onPress={() => setScanning(false)}>
-              <Text style={styles.text}>Cancelar</Text>
+            <Pressable style={styles.buttonQuiet} onPress={() => setScanning(false)}>
+              <Text style={styles.buttonQuietLabel}>Cancelar</Text>
             </Pressable>
           </View>
         ) : (
           <CameraScanner onScanned={onScanned} />
         )}
-        <StatusBar style="light" />
+        <StatusBar style={theme === 'dark' ? 'light' : 'dark'} />
       </View>
     );
   }
@@ -862,672 +1805,398 @@ export default function App() {
       style={styles.screen}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      <StatusBar style="light" />
-      {showWebNotice ? (
-        <View style={styles.webNotice}>
-          <Text style={styles.webNoticeText}>
-            {isIosBrowser
-              ? 'No iPhone ou iPad você não instala nada: este site é o app. Pareie com um toque; avisos em segundo plano pedem o APK no Android.'
-              : 'Você está no site. Para instalar como aplicativo (câmera nativa e avisos em segundo plano), use o APK do Vektoris no Android.'}
-          </Text>
-          <View style={styles.noticeActions}>
-            {isIosBrowser ? null : (
-              <Pressable
-                accessibilityRole="link"
-                onPress={() => void openInBrowser(APK_URL)}
-                style={styles.noticeLink}
-              >
-                <Text style={styles.noticeLinkText}>Baixar o APK</Text>
-              </Pressable>
-            )}
-            <Pressable onPress={dismissWebNotice} style={styles.noticeLink}>
-              <Text style={styles.muted}>{isIosBrowser ? 'Entendi' : 'Agora não'}</Text>
-            </Pressable>
-          </View>
-        </View>
-      ) : null}
-      {versionMismatch ? (
-        <View style={[styles.webNotice, styles.versionNotice]}>
-          <Text style={styles.webNoticeText}>{versionMismatch}</Text>
-        </View>
-      ) : null}
-      <View style={styles.header}>
-        <View style={styles.brandRow}>
-          <View style={styles.brandMark}>
-            <Text style={styles.brandMarkText}>V</Text>
-          </View>
-          <Pressable
-            disabled={!connected}
-            accessibilityRole="button"
-            accessibilityLabel="Trocar o projeto aberto no desktop"
-            onPress={() => {
-              setProjectPickerOpen((open) => !open);
-              setProjectError(null);
-              if (!projects) sendBridgeCommand({ type: 'request_projects' });
-            }}
-          >
-            <Text style={styles.kicker}>
-              {isWeb ? 'VEKTORIS / CELULAR · SITE' : 'VEKTORIS / CELULAR'}
-            </Text>
-            <View style={styles.titleRow}>
-              <Text style={styles.title} numberOfLines={1}>
-                {projects?.current?.name ?? pairing?.workspaceName ?? 'Pareamento local'}
-              </Text>
-              {connected ? <Text style={styles.switchHint}>trocar ▾</Text> : null}
-            </View>
-          </Pressable>
-        </View>
-        <View style={[styles.dot, connected ? styles.online : styles.offline]} />
+      <StatusBar style={theme === 'dark' ? 'light' : 'dark'} />
+      <View style={styles.statusBar}>
+        <Text style={styles.statusTime}>{clockLabel()}</Text>
+        <Text style={styles.statusMeta}>{statusMetaLabel(connected)}</Text>
       </View>
-      {projectPickerOpen && connected ? (
-        <View style={styles.card}>
-          <View style={styles.patchHeader}>
-            <Text style={styles.section}>Projeto ativo no desktop</Text>
-            <Pressable accessibilityRole="button" onPress={() => setProjectPickerOpen(false)}>
-              <Text style={styles.muted}>Fechar</Text>
-            </Pressable>
-          </View>
-          <Text style={styles.muted}>
-            Trocar aqui abre a pasta no computador: a conversa passa a ser a daquele projeto.
+      <View style={styles.appBar}>
+        <Text style={styles.appBarBrand}>Vektoris</Text>
+        {canGoBack ? (
+          <Pressable accessibilityRole="button" onPress={goBack} style={styles.backLink}>
+            <Text style={styles.appBarLabel}>‹ {sectionTitle}</Text>
+          </Pressable>
+        ) : (
+          <Text style={styles.appBarLabel} numberOfLines={1}>
+            {projects?.current?.name ?? hostLabelOrDesktop(activeHost, pairing)}
           </Text>
-          {(projects?.recents ?? []).length === 0 ? (
-            <Text style={styles.muted}>O desktop ainda não abriu nenhum projeto.</Text>
-          ) : (
-            (projects?.recents ?? []).map((item) => {
-              const active = projects?.current?.path === item.path;
-              return (
-                <Pressable
-                  key={item.path}
-                  accessibilityRole="button"
-                  onPress={() => openProject(item.path)}
-                  style={[styles.projectRow, active && styles.projectRowActive]}
-                >
-                  <Text style={styles.text}>{item.name}</Text>
-                  <Text style={styles.muted} numberOfLines={1}>
-                    {active ? 'aberto agora' : item.path}
-                  </Text>
-                </Pressable>
-              );
-            })
-          )}
-          {projects?.allowAnyPath ? (
-            <>
-              <Text style={styles.muted}>
-                Troca livre liberada: cole o caminho de qualquer pasta deste computador.
-              </Text>
-              <TextInput
-                value={projectPath}
-                onChangeText={setProjectPath}
-                placeholder="/home/usuario/outro-projeto"
-                placeholderTextColor={colors.muted}
-                autoCapitalize="none"
-                autoCorrect={false}
-                style={styles.input}
-              />
-              <Pressable style={styles.primary} onPress={() => openProject(projectPath)}>
-                <Text style={styles.buttonText}>Abrir esta pasta</Text>
-              </Pressable>
-            </>
-          ) : (
-            <Text style={styles.muted}>
-              Para abrir uma pasta que não está na lista, ative a troca livre no desktop: Gerenciar
-              IAs → Runtime → Troca de projetos pelo celular.
+        )}
+      </View>
+      <View style={styles.hairline} />
+      <ScrollView
+        style={styles.mainArea}
+        contentContainerStyle={styles.mainContent}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
+        {versionMismatch ? (
+          <View style={styles.notice}>
+            <Text style={styles.noticeText}>{versionMismatch}</Text>
+          </View>
+        ) : null}
+        {showWebNotice ? (
+          <View style={styles.notice}>
+            <Text style={styles.noticeText}>
+              {isIosBrowser
+                ? 'No iPhone ou iPad você não instala nada: este site é o app. Pareie com um toque; avisos em segundo plano pedem o APK no Android.'
+                : 'Você está no site. Para instalar como aplicativo (câmera nativa e avisos em segundo plano), use o APK do Vektoris no Android.'}
             </Text>
-          )}
-          {projectError ? <Text style={styles.offlineText}>{projectError}</Text> : null}
-        </View>
-      ) : null}
-      {pairing ? (
-        <Text style={styles.routeHint}>
-          {connected
-            ? `conectado via ${activeHost ?? '…'}`
-            : 'procurando o desktop na rede local e na tailnet…'}
-        </Text>
-      ) : null}
-      {pairing ? (
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => void toggleNotifications()}
-          style={styles.notificationRow}
-        >
-          <View
-            style={[
-              styles.notificationDot,
-              notificationsEnabled && notificationsOnThisPlatform && styles.notificationDotOn,
-            ]}
-          />
-          <Text style={styles.notificationText}>
-            {!notificationsOnThisPlatform
-              ? 'Notificações em segundo plano exigem o aplicativo (APK no Android)'
-              : notificationsEnabled
+            <View style={styles.noticeActions}>
+              {isIosBrowser ? null : (
+                <Pressable accessibilityRole="link" onPress={() => void openInBrowser(APK_URL)}>
+                  <Text style={styles.noticeLink}>Baixar o APK</Text>
+                </Pressable>
+              )}
+              <Pressable onPress={dismissWebNotice}>
+                <Text style={styles.muted}>{isIosBrowser ? 'Entendi' : 'Agora não'}</Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : null}
+        {notificationsOnThisPlatform ? (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => void toggleNotifications()}
+            style={styles.notificationRow}
+          >
+            <View
+              style={[styles.notificationDot, notificationsEnabled && styles.notificationDotOn]}
+            />
+            <Text style={styles.notificationText}>
+              {notificationsEnabled
                 ? 'Notificações ativas · avisamos quando a IA concluir'
                 : 'Notificações desligadas · toque para ativar'}
-          </Text>
-        </Pressable>
-      ) : null}
-      {restoring && !pairing ? (
-        <View style={styles.card}>
-          <Text style={styles.section}>Abrindo histórico salvo…</Text>
-          <Text style={styles.muted}>Carregando a última conversa deste celular.</Text>
-        </View>
-      ) : null}
-      {connecting && !connected ? (
-        <View style={styles.card}>
-          <ActivityIndicator size="large" color={colors.muted} />
-          <Text style={styles.section}>Conectando ao desktop…</Text>
-          <Text style={styles.muted}>Procurando o computador na rede local e na tailnet.</Text>
-        </View>
-      ) : null}
-      {!connected && !connecting && pairing ? (
-        <View style={styles.card}>
-          <Text style={styles.section}>Sem conexão com o desktop</Text>
-          <Text style={styles.muted}>
-            {connectionError ??
-              'O desktop está fechado ou fora de alcance. Reconectando sozinho: o histórico salvo continua disponível abaixo.'}
-          </Text>
-          <Pressable style={styles.primary} onPress={reconnect}>
-            <Text style={styles.buttonText}>Reconectar</Text>
-          </Pressable>
-          <Pressable style={styles.secondary} onPress={() => void scan()}>
-            <Text style={styles.text}>Ler novo QR code</Text>
-          </Pressable>
-          <Pressable style={styles.secondary} onPress={forgetDesktop}>
-            <Text style={styles.text}>Esquecer este desktop</Text>
-          </Pressable>
-        </View>
-      ) : null}
-      {!connected && !connecting && !pairing && !restoring ? (
-        <View style={styles.card}>
-          <Text style={styles.section}>Conectar ao desktop</Text>
-          <Text style={styles.muted}>
-            {isWeb && localPairing
-              ? 'O Vektoris deste computador abriu o site. Entre com um toque — ou use o QR para outro desktop.'
-              : isWeb
-                ? 'Escaneie o QR em Vektoris → Gerenciar IAs → Runtime, ou cole o payload JSON.'
-                : 'Escaneie o QR em Gerenciar IAs → Runtime ou cole o payload JSON.'}
-          </Text>
-          {connectionError ? <Text style={styles.offlineText}>{connectionError}</Text> : null}
-
-          {isWeb && localPairing ? (
-            <Pressable
-              style={styles.primary}
-              onPress={() => void connect(localPairing).catch(() => undefined)}
-            >
-              <Text style={styles.buttonText}>Conectar a este computador</Text>
-            </Pressable>
-          ) : null}
-          <Pressable style={styles.primary} onPress={() => void scan()}>
-            <Text style={styles.buttonText}>
-              {isWeb ? 'Ler o QR com a câmera' : 'Escanear QR code'}
             </Text>
           </Pressable>
-          <TextInput
-            value={pairingText}
-            onChangeText={setPairingText}
-            placeholder="Cole o JSON de pareamento"
-            placeholderTextColor={colors.muted}
-            style={styles.input}
-            multiline
-          />
-          <Pressable style={styles.secondary} onPress={handlePairing}>
-            <Text style={styles.text}>Conectar com este payload</Text>
-          </Pressable>
+        ) : null}
+        {section === 'projects' ? renderProjects() : null}
+        {section === 'prompt' ? renderPrompt() : null}
+        {section === 'review' ? renderReview() : null}
+        {section === 'settings' ? renderSettings() : null}
+        {section === 'providers' ? renderProviders() : null}
+      </ScrollView>
+      {canGoBack ? null : (
+        <View style={styles.navBar}>
+          {NAV_ITEMS.map((item) => {
+            const active = navActive(section, item.id);
+            return (
+              <Pressable
+                key={item.id}
+                accessibilityRole="tab"
+                onPress={() => goToSection(item.id)}
+                style={[styles.navItem, active && styles.navItemActive]}
+              >
+                <Text style={[styles.navLabel, active && styles.navLabelActive]}>{item.label}</Text>
+              </Pressable>
+            );
+          })}
         </View>
-      ) : null}
-      {connected || chat ? (
-        <>
-          {pendingCommand ? (
-            <View style={[styles.card, styles.commandCard]}>
-              <Text style={styles.section}>Autorizar comando no desktop?</Text>
-              <Text style={styles.text}>{pendingCommand.description}</Text>
-              <Text style={styles.muted}>
-                Isto roda no computador com o Vektoris aberto, no projeto aberto. Só autorize se foi
-                você quem pediu — a IA não pode rodar nada sem este sim.
-              </Text>
-              <View style={styles.patchActions}>
-                <Pressable
-                  disabled={!connected}
-                  onPress={() => {
-                    sendBridgeCommand({
-                      type: 'answer_command',
-                      id: pendingCommand.id,
-                      approved: false,
-                    });
-                    setPendingCommand(null);
-                  }}
-                >
-                  <Text style={styles.deny}>Recusar</Text>
-                </Pressable>
-                <Pressable
-                  disabled={!connected}
-                  onPress={() => {
-                    sendBridgeCommand({
-                      type: 'answer_command',
-                      id: pendingCommand.id,
-                      approved: true,
-                    });
-                    setPendingCommand(null);
-                  }}
-                >
-                  <Text style={styles.approve}>Autorizar</Text>
-                </Pressable>
-              </View>
-            </View>
-          ) : null}
-          <View style={styles.card}>
-            <View style={chatStyles.chatHeader}>
-              <Text style={styles.section}>Conversa</Text>
-              <View style={styles.chatActions}>
-                {chat ? (
-                  <>
-                    <Pressable
-                      disabled={!connected}
-                      accessibilityRole="button"
-                      onPress={() => {
-                        setRenameDraft(chat.title);
-                        setSessionSheet('rename');
-                      }}
-                    >
-                      <Text style={chatStyles.newChat}>Renomear</Text>
-                    </Pressable>
-                    <Pressable
-                      disabled={!connected}
-                      accessibilityRole="button"
-                      onPress={() => setSessionSheet('delete')}
-                    >
-                      <Text style={chatStyles.deleteChat}>Excluir</Text>
-                    </Pressable>
-                  </>
-                ) : null}
-                <Pressable
-                  disabled={!connected}
-                  onPress={() => {
-                    void transport.current
-                      ?.sendCommand({ type: 'new_chat_session' })
-                      .catch(() => undefined);
-                  }}
-                >
-                  <Text style={chatStyles.newChat}>+ Nova</Text>
-                </Pressable>
-              </View>
-            </View>
-            {sessionSheet === 'rename' ? (
-              <View style={styles.inlineSheet}>
-                <Text style={styles.section}>Renomear conversa</Text>
-                <TextInput
-                  value={renameDraft}
-                  onChangeText={setRenameDraft}
-                  maxLength={120}
-                  autoFocus
-                  onSubmitEditing={renameChat}
-                  returnKeyType="done"
-                  placeholder="Nome da conversa"
-                  placeholderTextColor={colors.muted}
-                  style={styles.input}
-                />
-                <View style={styles.noticeActions}>
-                  <Pressable style={styles.secondary} onPress={() => setSessionSheet(null)}>
-                    <Text style={styles.text}>Cancelar</Text>
-                  </Pressable>
-                  <Pressable
-                    style={[styles.primarySmall, !renameDraft.trim() && chatStyles.sendDisabled]}
-                    disabled={!renameDraft.trim()}
-                    onPress={renameChat}
-                  >
-                    <Text style={styles.buttonText}>Salvar</Text>
-                  </Pressable>
-                </View>
-              </View>
-            ) : null}
-            {sessionSheet === 'delete' ? (
-              <View style={styles.inlineSheet}>
-                <Text style={styles.section}>Excluir “{chat?.title ?? 'conversa'}”?</Text>
-                <Text style={styles.muted}>
-                  Todo o histórico desta conversa é apagado do computador junto com as mensagens.
-                  Não dá para desfazer.
-                </Text>
-                <View style={styles.noticeActions}>
-                  <Pressable style={styles.secondary} onPress={() => setSessionSheet(null)}>
-                    <Text style={styles.text}>Cancelar</Text>
-                  </Pressable>
-                  <Pressable style={styles.dangerSmall} onPress={deleteChat}>
-                    <Text style={styles.buttonText}>Excluir</Text>
-                  </Pressable>
-                </View>
-              </View>
-            ) : null}
-            {sessions.length > 1 ? (
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                style={chatStyles.sessionStrip}
-                contentContainerStyle={chatStyles.sessionStripContent}
-              >
-                {sessions.map((item) => (
-                  <Pressable
-                    key={item.id}
-                    disabled={!connected}
-                    onPress={() => {
-                      void transport.current
-                        ?.sendCommand({ type: 'request_chat', sessionId: item.id })
-                        .catch(() => undefined);
-                    }}
-                    style={[
-                      chatStyles.sessionChip,
-                      chat?.id === item.id && chatStyles.sessionChipActive,
-                    ]}
-                  >
-                    <Text
-                      numberOfLines={1}
-                      style={[
-                        chatStyles.sessionChipText,
-                        chat?.id === item.id && chatStyles.sessionChipTextActive,
-                      ]}
-                    >
-                      {item.title}
-                    </Text>
-                  </Pressable>
-                ))}
-              </ScrollView>
-            ) : null}
-            <ScrollView
-              ref={messagesRef}
-              style={[chatStyles.transcript, keyboardVisible && chatStyles.transcriptKeyboardOpen]}
-              contentContainerStyle={chatStyles.transcriptContent}
-              onContentSizeChange={() => messagesRef.current?.scrollToEnd({ animated: false })}
-            >
-              {chat && chat.messages.length > 0 ? (
-                chat.messages.map((message) => <ChatBubble key={message.id} message={message} />)
-              ) : (
-                <Text style={styles.muted}>
-                  Envie um prompt. O histórico fica salvo no desktop e continua disponível quando
-                  outra IA assumir.
-                </Text>
-              )}
-              {showTypingBubble ? <TypingBubble providerId={chat?.providerId} /> : null}
-            </ScrollView>
-            {chat?.providerId ? (
-              <Text style={chatStyles.providerLine}>último provedor: {chat.providerId}</Text>
-            ) : null}
-            <View style={styles.promptRow}>
-              <TextInput
-                value={prompt}
-                onChangeText={setPrompt}
-                placeholder={
-                  connected
-                    ? 'Pergunte para a cadeia de IAs'
-                    : 'Offline — histórico somente leitura'
-                }
-                placeholderTextColor={colors.muted}
-                editable={connected}
-                style={[styles.input, styles.promptInput]}
-                onSubmitEditing={sendPrompt}
-                returnKeyType="send"
-              />
-              <Pressable
-                style={[styles.primarySmall, !canSend && chatStyles.sendDisabled]}
-                onPress={sendPrompt}
-                disabled={!canSend}
-              >
-                <Text style={styles.buttonText}>{canSend ? 'Enviar' : '…'}</Text>
-              </Pressable>
-            </View>
-          </View>
-          <Text style={styles.sectionLabel}>ALTERAÇÕES PENDENTES · {currentPatches.length}</Text>
-          <FlatList
-            data={currentPatches}
-            keyExtractor={(item) => item.id}
-            style={styles.shrinkableList}
-            ListEmptyComponent={<Text style={styles.muted}>Nenhuma alteração pendente.</Text>}
-            renderItem={({ item }) => (
-              <Pressable
-                style={styles.patch}
-                disabled={!connected}
-                onPress={() =>
-                  void transport.current
-                    ?.sendCommand({ type: 'request_patch', patchId: item.id })
-                    .catch(() => undefined)
-                }
-              >
-                <View style={styles.patchCopy}>
-                  <Text style={styles.text}>{item.filePath}</Text>
-                  <Text style={styles.muted}>
-                    +{item.additions} / -{item.deletions} · {item.generatedByModel}
-                  </Text>
-                </View>
-                <View style={styles.patchActions}>
-                  <Pressable disabled={!connected} onPress={() => decidePatch(item, 'deny')}>
-                    <Text style={styles.deny}>Recusar</Text>
-                  </Pressable>
-                  <Pressable disabled={!connected} onPress={() => decidePatch(item, 'approve')}>
-                    <Text style={styles.approve}>Aprovar</Text>
-                  </Pressable>
-                </View>
-              </Pressable>
-            )}
-          />
-          {selectedPatch ? (
-            <View style={styles.card}>
-              <View style={styles.patchHeader}>
-                <Text style={styles.section}>{selectedPatch.filePath}</Text>
-                <Pressable onPress={() => setSelectedPatch(null)}>
-                  <Text style={styles.muted}>Fechar</Text>
-                </Pressable>
-              </View>
-              <Text style={styles.muted}>Gerado por {selectedPatch.generatedByModel}</Text>
-              <ScrollView horizontal style={styles.diff}>
-                <Text style={styles.diffText}>
-                  {selectedPatch.unifiedDiff.split('\n').map((line, index) => (
-                    <Text
-                      key={index}
-                      style={
-                        line.startsWith('+')
-                          ? styles.addition
-                          : line.startsWith('-')
-                            ? styles.deletion
-                            : undefined
-                      }
-                    >
-                      {highlightCodeLine(line).map((token, tokenIndex) => (
-                        <Text
-                          key={tokenIndex}
-                          style={styles[`syntax${token.kind}` as keyof typeof styles] as object}
-                        >
-                          {token.text}
-                        </Text>
-                      ))}
-                      {`\n`}
-                    </Text>
-                  ))}
-                </Text>
-              </ScrollView>
-            </View>
-          ) : null}
-          <Text style={styles.sectionLabel}>ATIVIDADE</Text>
-          <FlatList
-            data={feed}
-            keyExtractor={(_, index) => `${index}`}
-            style={styles.shrinkableList}
-            renderItem={({ item }) => <Text style={styles.feed}>{item}</Text>}
-          />
-        </>
-      ) : null}
+      )}
+      <View style={styles.gestureBar}>
+        <View style={styles.gestureKnob} />
+      </View>
     </KeyboardAvoidingView>
   );
 }
-
-const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.bg, padding: 20, paddingTop: 54 },
-  // Lists below the chat must give up height when the keyboard shrinks the
-  // window (Android adjustResize), instead of pushing the prompt row off-screen.
-  shrinkableList: { flexShrink: 1 },
-  brandRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  switchHint: { color: colors.accent, fontSize: 11, fontWeight: '600', marginTop: 4 },
-  chatActions: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  inlineSheet: {
-    gap: 8,
-    padding: 12,
-    marginBottom: 10,
-    borderWidth: 1,
-    borderColor: colors.line,
-    borderRadius: 12,
-    backgroundColor: colors.elevated,
-  },
-  projectRow: {
-    gap: 2,
-    paddingVertical: 8,
-    paddingHorizontal: 10,
-    borderWidth: 1,
-    borderColor: colors.line,
-    borderRadius: 10,
-    backgroundColor: colors.panel,
-  },
-  projectRowActive: { borderColor: colors.accent },
-  dangerSmall: {
-    paddingVertical: 8,
-    paddingHorizontal: 14,
-    borderRadius: 10,
-    backgroundColor: '#7a2f2c',
-  },
-  brandMark: {
-    width: 38,
-    height: 38,
-    borderRadius: 8,
-    backgroundColor: colors.accent,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  brandMarkText: { color: '#18243a', fontSize: 21, fontWeight: '700' },
-  camera: { flex: 1, backgroundColor: colors.bg },
-  cameraHint: {
-    position: 'absolute',
-    bottom: 48,
-    left: 20,
-    right: 20,
-    padding: 20,
-    borderRadius: 16,
-    backgroundColor: '#111318ee',
-  },
-  header: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 20,
-  },
-  kicker: { color: colors.muted, fontSize: 9, letterSpacing: 1.1 },
-  title: { color: colors.text, fontSize: 23, fontWeight: '600', marginTop: 3, letterSpacing: -0.4 },
-  section: { color: colors.text, fontSize: 16, fontWeight: '600', marginBottom: 8 },
-  sectionLabel: {
-    color: colors.muted,
-    fontSize: 9,
-    letterSpacing: 1.1,
-    marginTop: 22,
-    marginBottom: 10,
-  },
-  muted: { color: colors.muted, lineHeight: 20 },
-  offlineText: { color: colors.amber, lineHeight: 20, marginTop: 8 },
-  text: { color: colors.text },
-  card: {
-    backgroundColor: colors.panel,
-    borderColor: colors.line,
-    borderWidth: 1,
-    borderRadius: 10,
-    padding: 16,
-    marginBottom: 14,
-  },
-  primary: {
-    backgroundColor: colors.accent,
-    padding: 13,
-    borderRadius: 8,
-    alignItems: 'center',
-    marginTop: 16,
-  },
-  primarySmall: {
-    backgroundColor: colors.accent,
-    paddingHorizontal: 14,
-    borderRadius: 8,
-    justifyContent: 'center',
-  },
-  buttonText: { color: '#18243a', fontWeight: '600' },
-  secondary: {
-    borderColor: colors.line,
-    borderWidth: 1,
-    padding: 13,
-    borderRadius: 8,
-    alignItems: 'center',
-    marginTop: 10,
-  },
-  input: {
-    backgroundColor: '#111315',
-    color: colors.text,
-    borderColor: colors.line,
-    borderWidth: 1,
-    borderRadius: 8,
-    padding: 12,
-    marginTop: 12,
-    minHeight: 48,
-  },
-  promptRow: { flexDirection: 'row', gap: 8 },
-  promptInput: { flex: 1, marginTop: 0 },
-  dot: { width: 10, height: 10, borderRadius: 10 },
-  online: { backgroundColor: colors.green },
-  offline: { backgroundColor: colors.red },
-  patch: {
-    backgroundColor: colors.panel,
-    borderBottomColor: colors.line,
-    borderBottomWidth: 1,
-    paddingVertical: 14,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    gap: 12,
-  },
-  patchCopy: { flex: 1 },
-  patchHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  diff: { maxHeight: 260, backgroundColor: '#0f1114', marginTop: 12, padding: 10 },
-  diffText: { color: colors.text, fontFamily: 'monospace', fontSize: 11 },
-  syntaxkeyword: { color: '#bacdf8' },
-  syntaxstring: { color: '#c6e7ce' },
-  syntaxnumber: { color: '#ebc589' },
-  syntaxcomment: { color: '#7d8590' },
-  syntaxpunctuation: { color: '#a9b0ba' },
-  syntaxplain: { color: colors.text },
-  addition: { color: '#70c981' },
-  deletion: { color: '#e97873' },
-  patchActions: { flexDirection: 'row', alignItems: 'center', gap: 14 },
-  approve: { color: colors.green, fontWeight: '600' },
-  deny: { color: colors.red, fontWeight: '600' },
-  feed: { color: colors.muted, paddingVertical: 5 },
-  notificationRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginBottom: 14,
-    paddingHorizontal: 2,
-  },
-  notificationDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: colors.muted },
-  notificationDotOn: { backgroundColor: colors.green },
-  notificationText: { color: colors.muted, fontSize: 11, flex: 1 },
-  webNotice: {
-    borderColor: colors.line,
-    borderWidth: 1,
-    borderRadius: 10,
-    backgroundColor: colors.panel,
-    padding: 12,
-    marginBottom: 14,
-  },
-  webNoticeText: { color: colors.muted, fontSize: 12, lineHeight: 18 },
-  // Same box as the site notice, tinted amber: it reports a problem, not news.
-  versionNotice: { borderColor: colors.amber, marginBottom: 10 },
-  commandCard: { borderColor: colors.amber },
-  noticeActions: { flexDirection: 'row', gap: 16, marginTop: 8 },
-  noticeLink: { paddingVertical: 2 },
-  noticeLinkText: { color: colors.accent, fontWeight: '600', fontSize: 12 },
-  routeHint: {
-    color: colors.muted,
-    fontSize: 10,
-    letterSpacing: 0.4,
-    marginTop: -10,
-    marginBottom: 12,
-  },
-});
+const createStyles = (c: ReturnType<typeof palette>) =>
+  StyleSheet.create({
+    screen: { flex: 1, backgroundColor: c.bg },
+    statusBar: {
+      height: 27,
+      paddingHorizontal: 20,
+      paddingVertical: 5,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      backgroundColor: c.canvas,
+    },
+    statusTime: { color: c.text, fontSize: 12, lineHeight: 17, fontWeight: '600' },
+    statusMeta: { color: c.muted, fontSize: 11, lineHeight: 16, fontWeight: '500' },
+    appBar: {
+      height: 51,
+      paddingHorizontal: 20,
+      paddingVertical: 11,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      backgroundColor: c.canvas,
+    },
+    appBarBrand: { color: c.text, fontSize: 17, lineHeight: 24, fontWeight: '700' },
+    appBarLabel: { color: c.muted, fontSize: 13, lineHeight: 18, fontWeight: '500', maxWidth: 210 },
+    backLink: { paddingVertical: 2 },
+    hairline: { height: 1, backgroundColor: c.line },
+    mainArea: { flex: 1, backgroundColor: c.canvas },
+    mainContent: { paddingHorizontal: 20, paddingVertical: 17, gap: 17 },
+    stepLine: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+    kicker: { color: c.accent, fontSize: 12, lineHeight: 17, fontWeight: '500' },
+    kickerAccent: { color: c.accent, fontSize: 14, lineHeight: 20 },
+    pageHead: { gap: 5 },
+    pageTitle: {
+      color: c.text,
+      fontSize: 29,
+      lineHeight: 36,
+      fontWeight: '600',
+      letterSpacing: -0.87,
+    },
+    pageSubtitle: { color: c.muted, fontSize: 14, lineHeight: 20 },
+    group: { gap: 10 },
+    groupTitle: { color: c.text, fontSize: 14, lineHeight: 20, fontWeight: '600' },
+    projectCard: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      padding: 14,
+      borderRadius: 8,
+      borderWidth: 1,
+      borderColor: c.line,
+      backgroundColor: c.card,
+    },
+    projectCopy: { flex: 1, gap: 4 },
+    projectName: { color: c.text, fontSize: 16, lineHeight: 23, fontWeight: '600' },
+    projectPath: { color: c.muted, fontSize: 11, lineHeight: 16, fontFamily: 'monospace' },
+    projectBadge: {
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: 7,
+      backgroundColor: c.active,
+    },
+    projectBadgeText: { color: c.accent, fontSize: 12, lineHeight: 16, fontWeight: '600' },
+    card: {
+      gap: 10,
+      padding: 14,
+      borderRadius: 8,
+      borderWidth: 1,
+      borderColor: c.line,
+      backgroundColor: c.card,
+    },
+    cardSection: { gap: 10 },
+    cardHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+    categoryCard: {
+      borderRadius: 8,
+      borderWidth: 1,
+      borderColor: c.line,
+      backgroundColor: c.card,
+    },
+    categoryRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      paddingHorizontal: 13,
+      paddingVertical: 10,
+    },
+    categoryCopy: { flex: 1, gap: 3 },
+    categoryTitle: { color: c.text, fontSize: 15, lineHeight: 21, fontWeight: '600' },
+    categoryHint: { color: c.muted, fontSize: 13, lineHeight: 18 },
+    categoryChevron: { color: c.muted, fontSize: 18, lineHeight: 26, fontWeight: '500' },
+    divider: { height: 1, backgroundColor: c.line },
+    fieldLabel: { color: c.text, fontSize: 13, lineHeight: 18, fontWeight: '600' },
+    promptField: {
+      minHeight: 92,
+      padding: 0,
+      color: c.text,
+      fontSize: 15,
+      lineHeight: 23,
+      textAlignVertical: 'top',
+    },
+    modelRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      paddingHorizontal: 13,
+      paddingVertical: 11,
+    },
+    modelCopy: { flex: 1, gap: 2 },
+    modelLabel: { color: c.muted, fontSize: 12, lineHeight: 17, fontWeight: '500' },
+    modelValue: { color: c.text, fontSize: 14, lineHeight: 20, fontWeight: '600' },
+    modelChevron: { color: c.muted, fontSize: 16, lineHeight: 23, fontWeight: '500' },
+    buttonPrimary: {
+      height: 44,
+      borderRadius: 7,
+      backgroundColor: c.accent,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingHorizontal: 12,
+    },
+    buttonPrimarySmall: {
+      height: 44,
+      paddingHorizontal: 12,
+      borderRadius: 7,
+      backgroundColor: c.accent,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    buttonPrimaryLabel: { color: c.onAccent, fontSize: 14, lineHeight: 20, fontWeight: '600' },
+    buttonOutline: {
+      paddingVertical: 10,
+      paddingHorizontal: 12,
+      borderRadius: 7,
+      borderWidth: 1,
+      borderColor: c.line,
+      alignItems: 'center',
+    },
+    buttonOutlineLabel: { color: c.text, fontSize: 14, lineHeight: 20, fontWeight: '600' },
+    buttonQuiet: { paddingVertical: 8, alignItems: 'center' },
+    buttonQuietLabel: { color: c.muted, fontSize: 13, lineHeight: 18, fontWeight: '500' },
+    buttonDanger: {
+      paddingVertical: 10,
+      paddingHorizontal: 14,
+      borderRadius: 7,
+      backgroundColor: c.red,
+    },
+    buttonDisabled: { opacity: 0.55 },
+    input: {
+      backgroundColor: c.canvas,
+      color: c.text,
+      borderColor: c.line,
+      borderWidth: 1,
+      borderRadius: 8,
+      padding: 12,
+      minHeight: 44,
+    },
+    inlineSheet: { gap: 8, padding: 12, borderRadius: 8, backgroundColor: c.active },
+    notice: {
+      gap: 8,
+      padding: 12,
+      borderRadius: 8,
+      borderWidth: 1,
+      borderColor: c.line,
+      backgroundColor: c.card,
+    },
+    noticeText: { color: c.muted, fontSize: 12, lineHeight: 18 },
+    noticeActions: { flexDirection: 'row', gap: 16, marginTop: 8, alignItems: 'center' },
+    noticeLink: { color: c.accent, fontWeight: '600', fontSize: 12, paddingVertical: 2 },
+    notificationRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      paddingHorizontal: 2,
+    },
+    notificationDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: c.muted },
+    notificationDotOn: { backgroundColor: '#70c981' },
+    notificationText: { color: c.muted, fontSize: 11, flex: 1 },
+    projectRow: {
+      gap: 2,
+      paddingVertical: 8,
+      paddingHorizontal: 10,
+      borderWidth: 1,
+      borderColor: c.line,
+      borderRadius: 8,
+      backgroundColor: c.card,
+    },
+    projectRowActive: { borderColor: c.accent },
+    providerRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 2 },
+    providerCopy: { flex: 1, gap: 2 },
+    providerName: { color: c.text, fontSize: 15, lineHeight: 21, fontWeight: '600' },
+    providerMeta: { color: c.muted, fontSize: 11, lineHeight: 16, fontFamily: 'monospace' },
+    providerBadge: {
+      paddingHorizontal: 8,
+      paddingVertical: 4,
+      borderRadius: 6,
+      color: c.muted,
+      fontSize: 11,
+      lineHeight: 16,
+      fontWeight: '600',
+      backgroundColor: c.canvas,
+      overflow: 'hidden',
+    },
+    providerBadgeOn: { color: c.accent, backgroundColor: c.active },
+    toggle: {
+      width: 40,
+      height: 24,
+      borderRadius: 12,
+      padding: 2,
+      backgroundColor: c.line,
+      justifyContent: 'center',
+    },
+    toggleOn: { backgroundColor: c.accent },
+    toggleKnob: { width: 20, height: 20, borderRadius: 10, backgroundColor: c.card },
+    toggleKnobOn: { alignSelf: 'flex-end', backgroundColor: c.onAccent },
+    segmented: {
+      flexDirection: 'row',
+      gap: 2,
+      padding: 2,
+      borderRadius: 8,
+      backgroundColor: c.canvas,
+      borderWidth: 1,
+      borderColor: c.line,
+    },
+    segment: { flex: 1, paddingVertical: 8, borderRadius: 6, alignItems: 'center' },
+    segmentActive: { backgroundColor: c.active },
+    segmentLabel: { color: c.muted, fontSize: 12, lineHeight: 17, fontWeight: '500' },
+    segmentLabelActive: { color: c.accent, fontWeight: '600' },
+    patchRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+    patchCopy: { flex: 1, gap: 2 },
+    patchActions: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+    chatActions: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+    transcript: { maxHeight: 280 },
+    transcriptContent: { gap: 8, paddingVertical: 8 },
+    providerLine: { color: c.muted, fontSize: 10, letterSpacing: 0.4 },
+    promptRow: { flexDirection: 'row', gap: 8, alignItems: 'stretch' },
+    promptInput: { flex: 1 },
+    diff: { maxHeight: 260, backgroundColor: c.canvas, padding: 10, borderRadius: 6 },
+    syntaxadd: { color: c.addText },
+    syntaxdel: { color: c.delText },
+    syntaxcontext: { color: c.text },
+    diffLine: { fontFamily: 'monospace', fontSize: 11, lineHeight: 18, paddingHorizontal: 6 },
+    diffContextLine: { color: c.text },
+    diffAddLine: { backgroundColor: c.addBg, color: c.addText },
+    diffDelLine: { backgroundColor: c.delBg, color: c.delText },
+    syntaxkeyword: { color: '#bacdf8' },
+    syntaxstring: { color: '#c6e7ce' },
+    syntaxnumber: { color: '#ebc589' },
+    syntaxcomment: { color: '#6d7580' },
+    syntaxplain: { color: c.text },
+    chip: {
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: 6,
+      borderWidth: 1,
+      borderColor: c.line,
+      marginRight: 8,
+    },
+    chipActive: { backgroundColor: c.active, borderColor: c.active },
+    chipLabel: { color: c.muted, fontSize: 12, lineHeight: 17 },
+    chipLabelActive: { color: c.accent, fontWeight: '600' },
+    chipRow: { flexDirection: 'row', paddingVertical: 6 },
+    navBar: {
+      height: 56,
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      flexDirection: 'row',
+      backgroundColor: c.canvas,
+      // The bar is designed for a 390pt phone; on a wide browser window it stays
+      // centred instead of stretching one tab every 300px.
+      width: '100%',
+      maxWidth: 430,
+      alignSelf: 'center',
+    },
+    navItem: { flex: 1, borderRadius: 6, alignItems: 'center', justifyContent: 'center' },
+    navItemActive: { backgroundColor: c.active },
+    navLabel: { color: c.muted, fontSize: 12, lineHeight: 17, fontWeight: '500' },
+    navLabelActive: { color: c.accent, fontWeight: '600' },
+    gestureBar: { height: 16, paddingVertical: 6, alignItems: 'center', backgroundColor: c.canvas },
+    gestureKnob: { width: 100, height: 4, borderRadius: 2, backgroundColor: c.text },
+    text: { color: c.text },
+    muted: { color: c.muted, fontSize: 13, lineHeight: 20 },
+    mutedItem: { color: c.muted, fontSize: 12, lineHeight: 18 },
+    section: { color: c.text, fontSize: 16, fontWeight: '600' },
+    footnote: { color: c.muted, fontSize: 13, lineHeight: 18 },
+    warning: { color: c.amber },
+    linkText: { color: c.accent, fontWeight: '600', fontSize: 12 },
+    dangerText: { color: c.red, fontWeight: '600', fontSize: 12 },
+    preferenceLine: { color: c.muted, fontSize: 13, lineHeight: 20 },
+    approve: { color: c.addText, fontWeight: '600' },
+    deny: { color: c.delText, fontWeight: '600' },
+    camera: { flex: 1, backgroundColor: c.canvas },
+    cameraHint: {
+      position: 'absolute',
+      bottom: 48,
+      left: 20,
+      right: 20,
+      padding: 20,
+      borderRadius: 16,
+      backgroundColor: c.card,
+      gap: 8,
+    },
+    commandCard: { borderColor: c.amber },
+  });

@@ -51,6 +51,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
       - uses: dtolnay/rust-toolchain@stable
+      # The desktop build script shells out to the companion export below.
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.26.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
@@ -60,6 +68,7 @@ jobs:
         run: cargo test --manifest-path crates/vektoris-core/Cargo.toml
       # tauri-build copies the companion site into the bundle, so the
       # build script needs it to exist even when only the tests run.
+      - run: pnpm install --frozen-lockfile
       - name: Build the companion site the bundle embeds
         run: pnpm --filter @vektoris/mobile exec expo export --platform web --output-dir dist-web
       - name: Desktop tests

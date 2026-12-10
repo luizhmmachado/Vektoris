@@ -58,5 +58,9 @@ jobs:
             crates/vektoris-core
       - name: Core tests
         run: cargo test --manifest-path crates/vektoris-core/Cargo.toml
+      # tauri-build copies the companion site into the bundle, so the
+      # build script needs it to exist even when only the tests run.
+      - name: Build the companion site the bundle embeds
+        run: pnpm --filter @vektoris/mobile exec expo export --platform web --output-dir dist-web
       - name: Desktop tests
         run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml

@@ -69,6 +69,7 @@ jobs:
       # tauri-build copies the companion site into the bundle, so the
       # build script needs it to exist even when only the tests run.
       - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @vektoris/shared-protocol build
       - name: Build the companion site the bundle embeds
         run: pnpm --filter @vektoris/mobile exec expo export --platform web --output-dir dist-web
       - name: Desktop tests

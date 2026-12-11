@@ -1361,6 +1361,15 @@ export default function App() {
     void saveChain(next);
   };
 
+  const moveProvider = (providerId: string, direction: -1 | 1) => {
+    const from = chainEntries.findIndex((entry) => entry.providerId === providerId);
+    const to = from + direction;
+    if (from < 0 || to < 0 || to >= chainEntries.length) return;
+    const next = [...chainEntries];
+    [next[from], next[to]] = [next[to], next[from]];
+    void saveChain(next);
+  };
+
   const enableAllProviders = () => {
     void saveChain(chainEntriesOf(true));
   };
@@ -1615,9 +1624,19 @@ export default function App() {
             {providers.length === 0 ? (
               <Text style={styles.muted}>Conecte o desktop para ver a cadeia deste projeto.</Text>
             ) : (
-              providers
+              [...providers]
                 .filter((provider) => provider.id !== 'auto')
+                .sort((a, b) => {
+                  const rank = (id: string) => {
+                    const at = chainEntries.findIndex((entry) => entry.providerId === id);
+                    return at < 0 ? chainEntries.length : at;
+                  };
+                  return rank(a.id) - rank(b.id);
+                })
                 .map((provider, index) => {
+                  const chainIndex = chainEntries.findIndex(
+                    (entry) => entry.providerId === provider.id,
+                  );
                   const enabled = chainEntries.some(
                     (entry) => entry.providerId === provider.id && entry.enabled,
                   );
@@ -1640,6 +1659,26 @@ export default function App() {
                           <View style={[styles.toggleKnob, enabled && styles.toggleKnobOn]} />
                         </View>
                       </Pressable>
+                      {chainIndex >= 0 ? (
+                        <View style={styles.providerRow}>
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={`Subir ${providerLabel(provider.id)} na cadeia`}
+                            disabled={!connected || chainIndex === 0}
+                            onPress={() => moveProvider(provider.id, -1)}
+                          >
+                            <Text style={styles.providerBadge}>▲ subir</Text>
+                          </Pressable>
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={`Descer ${providerLabel(provider.id)} na cadeia`}
+                            disabled={!connected || chainIndex === chainEntries.length - 1}
+                            onPress={() => moveProvider(provider.id, 1)}
+                          >
+                            <Text style={styles.providerBadge}>▼ descer</Text>
+                          </Pressable>
+                        </View>
+                      ) : null}
                     </View>
                   );
                 })

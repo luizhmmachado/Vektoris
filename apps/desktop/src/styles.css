@@ -5793,6 +5793,7 @@ body {
 .app-shell {
   display: grid;
   grid-template-columns: var(--rail) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   min-height: 100vh;
   background: var(--bg);
   color: var(--text);
@@ -5913,7 +5914,9 @@ body {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  min-height: 100vh;
+  height: 100vh;
+  min-height: 0;
+  overflow: hidden;
   background: var(--bg);
 }
 
@@ -6698,6 +6701,12 @@ body {
 @media (max-width: 1080px) {
   .app-shell {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    height: 100vh;
+  }
+
+  .app-workspace {
+    height: auto;
   }
 
   .app-rail {
@@ -6821,7 +6830,7 @@ body {
 
 @media (max-width: 1080px) {
   .app-workspace .status-bar {
-    display: none;
+    padding: 0 12px;
   }
 }
 

@@ -27,37 +27,56 @@ import type {
 export type SettingsTab =
   'guide' | 'context' | 'providers' | 'credentials' | 'runtime' | 'computer' | 'diagnostics';
 
-export /**
- * The parts of the configuration the phone can reach. A phone has no drawer,
- * so it shows one screen per topic and the sidebar picks it here.
+export type SettingsSection = 'providers' | 'models' | 'project' | 'devices' | 'advanced';
+
+/**
+ * One category per screen the user can reach. The tab is the only state: the
+ * sidebar highlights the category of the screen being shown, and opening a
+ * category opens its tab, so two entries can never land on the same screen.
  */
-type SettingsSection = 'providers' | 'models' | 'project' | 'devices' | 'advanced';
-
-const SECTION_TAB: Record<SettingsSection, SettingsTab> = {
-  providers: 'providers',
-  models: 'runtime',
-  project: 'context',
-  devices: 'runtime',
-  advanced: 'computer',
-};
-
-const TAB_SECTION: Record<SettingsTab, SettingsSection> = {
-  guide: 'providers',
-  providers: 'providers',
-  credentials: 'providers',
-  runtime: 'models',
-  context: 'project',
-  computer: 'advanced',
-  diagnostics: 'advanced',
-};
-
-const SECTIONS: { id: SettingsSection; label: string; hint: string }[] = [
-  { id: 'providers', label: 'Provedores', hint: 'Chaves de API e credenciais' },
-  { id: 'models', label: 'Modelos e ordem', hint: 'Preferências, prioridade e reserva' },
-  { id: 'project', label: 'Projeto', hint: 'Contexto e regras do projeto' },
-  { id: 'devices', label: 'Dispositivos', hint: 'Pareamento por LAN e QR' },
-  { id: 'advanced', label: 'Avançado', hint: 'Executor, MCP e diagnósticos' },
+const SECTIONS: {
+  id: SettingsSection;
+  label: string;
+  hint: string;
+  tab: SettingsTab;
+  /**
+   * A screen that belongs to another category's heading but is reached from
+   * this one (the runtime page has the update panel). The heading follows the
+   * tab, so a screen is never shown under a title that is not its own.
+   */
+  altTab?: SettingsTab;
+  altTitle?: string;
+  altHint?: string;
+}[] = [
+  {
+    id: 'providers',
+    label: 'Provedores',
+    hint: 'Chaves de API e credenciais',
+    tab: 'guide',
+  },
+  {
+    id: 'models',
+    label: 'Modelos e ordem',
+    hint: 'Preferências, prioridade e reserva',
+    tab: 'providers',
+  },
+  { id: 'project', label: 'Projeto', hint: 'Contexto e regras do projeto', tab: 'context' },
+  {
+    id: 'devices',
+    label: 'Dispositivos',
+    hint: 'Pareamento por LAN e QR',
+    tab: 'runtime',
+    altTab: 'diagnostics',
+    altTitle: 'Diagnósticos',
+    altHint: 'Verificações do ambiente',
+  },
+  { id: 'advanced', label: 'Avançado', hint: 'Executor, MCP e diagnósticos', tab: 'computer' },
 ];
+
+/** The category a screen belongs to, by its tab. */
+function sectionOf(tab: SettingsTab): SettingsSection {
+  return SECTIONS.find((item) => item.tab === tab)?.id ?? 'providers';
+}
 
 export interface SettingsDrawerProps {
   open: boolean;
@@ -189,10 +208,13 @@ export function SettingsDrawer({
 }: SettingsDrawerProps) {
   // A phone names the section itself; the window follows whatever tab the
   // drawer was opened on, so the two never disagree about where we are.
-  const settingsSection: SettingsSection = section ?? TAB_SECTION[tab] ?? 'providers';
+  const settingsSection: SettingsSection = section ?? sectionOf(tab);
+  const shownCategory = SECTIONS.find((item) => item.id === settingsSection);
   const settingsSectionTitle =
-    SECTIONS.find((item) => item.id === settingsSection)?.label ?? 'Configurações';
-  const settingsSectionHint = SECTIONS.find((item) => item.id === settingsSection)?.hint ?? '';
+    (shownCategory?.altTab === tab ? shownCategory.altTitle : shownCategory?.label) ??
+    'Configurações';
+  const settingsSectionHint =
+    (shownCategory?.altTab === tab ? shownCategory.altHint : shownCategory?.hint) ?? '';
   const [draft, setDraft] = useState<ChainConfig>(chain);
   const [secrets, setSecrets] = useState<Record<string, string>>({});
   const [accountIds, setAccountIds] = useState<Record<string, string>>({});
@@ -567,7 +589,7 @@ export function SettingsDrawer({
                 type="button"
                 className={`settings-category${settingsSection === item.id ? ' is-active' : ''}`}
                 aria-current={settingsSection === item.id ? 'page' : undefined}
-                onClick={() => (onSection ? onSection(item.id) : onTab(SECTION_TAB[item.id]))}
+                onClick={() => (onSection ? onSection(item.id) : onTab(item.tab))}
               >
                 <strong>{item.label}</strong>
                 <span>{item.hint}</span>
@@ -589,7 +611,7 @@ export function SettingsDrawer({
                 <h3>{settingsSectionTitle}</h3>
                 <p>{settingsSectionHint}</p>
               </div>
-              {settingsSection === 'providers' ? (
+              {tab === 'providers' ? (
                 <button type="button" className="settings-primary" onClick={() => onTab('guide')}>
                   Conectar provedor
                 </button>

@@ -82,7 +82,7 @@
   --red: #843f38;
   --red-strong: #843f38;
   --amber: #8a5a12;
-  --amber-soft: #8a5a12;
+  --amber-soft: #6f4a0e;
   --add-bg: #e7f2e9;
   --add-text: #27533a;
   --add-strong: #2f6b45;
@@ -129,7 +129,7 @@
   --red: #e97873;
   --red-strong: #d9534f;
   --amber: #d29922;
-  --amber-soft: #ebc589;
+  --amber-soft: #e8c07a;
   --add-bg: #16281c;
   --add-text: #c6e7ce;
   --add-strong: #81d496;
@@ -1725,17 +1725,29 @@ kbd {
   margin-top: 4px;
 }
 
+/*
+ * The attention notice: an amber surface from the theme, so the light and the
+ * dark token set both keep the label readable instead of one being a
+ * hard-coded dark box with dark text on light mode.
+ */
 .runtime-note {
   margin-top: 18px;
   padding: 12px;
-  border: 1px solid rgba(210, 153, 34, 0.25);
+  border: 1px solid var(--amber-border);
   border-radius: var(--radius);
-  background: rgba(34, 28, 17, 0.45);
+  background: var(--amber-bg);
 }
 
 .runtime-note .drawer-copy {
   margin: 6px 0 0;
-  color: var(--amber-soft);
+  color: var(--text);
+}
+
+/* The small label inside a notice is read on the amber surface, where the
+   page grey falls below 3:1; it takes the muted label of that surface. */
+.runtime-note .eyebrow,
+.guide-notice .eyebrow {
+  color: var(--amber);
 }
 
 /* ---------- provider guide ---------- */
@@ -1918,9 +1930,9 @@ kbd {
   gap: 10px;
   padding: 9px 10px;
   margin: 0 0 12px;
-  border: 1px solid rgba(129, 212, 150, 0.22);
+  border: 1px solid var(--green-border);
   border-radius: var(--radius);
-  background: rgba(46, 160, 67, 0.06);
+  background: var(--green-bg);
 }
 
 .guide-callout strong {
@@ -1939,12 +1951,12 @@ kbd {
 .guide-notice {
   margin: 10px 0 0;
   padding: 8px 10px;
-  border: 1px solid rgba(210, 153, 34, 0.25);
+  border: 1px solid var(--amber-border);
   border-radius: var(--radius);
-  background: rgba(34, 28, 17, 0.45);
+  background: var(--amber-bg);
   font-size: 10px;
   line-height: 15px;
-  color: var(--amber-soft);
+  color: var(--text);
 }
 
 .guide-custom-help {

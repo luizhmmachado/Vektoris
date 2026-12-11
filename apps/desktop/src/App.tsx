@@ -104,7 +104,7 @@ export function App() {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('providers');
   // Light is the Figma design; dark keeps the palette the app already had, and
   // the window starts by following the system.
-  const { theme, preference: themePreference, choose: chooseTheme } = useTheme();
+  const { preference: themePreference, choose: chooseTheme } = useTheme();
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [terminalOutput, setTerminalOutput] = useState('');
   const terminalRef = useRef<TerminalHandle>(null);
@@ -1035,7 +1035,6 @@ export function App() {
         onView={setView}
         connected={connected}
         bridgeLabel={bridgeLabel}
-        theme={theme}
         themePreference={themePreference}
         onTheme={chooseTheme}
       />

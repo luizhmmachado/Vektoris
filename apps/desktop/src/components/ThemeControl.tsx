@@ -1,7 +1,6 @@
-import type { ResolvedTheme, ThemePreference } from '../lib/theme';
+import type { ThemePreference } from '../lib/theme';
 
 interface ThemeControlProps {
-  theme: ResolvedTheme;
   preference: ThemePreference;
   onChoose: (preference: ThemePreference) => void;
 }
@@ -12,9 +11,12 @@ const OPTIONS: { id: ThemePreference; label: string }[] = [
   { id: 'dark', label: 'Escuro' },
 ];
 
-/** One segmented control for both shells: follow the OS, or force a theme. */
-export function ThemeControl({ theme, preference, onChoose }: ThemeControlProps) {
-  const next: ResolvedTheme = theme === 'dark' ? 'light' : 'dark';
+/**
+ * One segmented control for both shells: follow the OS, or force a theme.
+ * The Figma frame has the three segments and nothing else, so there is no
+ * extra switch beside them — the theme it draws is the one it shows.
+ */
+export function ThemeControl({ preference, onChoose }: ThemeControlProps) {
   return (
     <div className="theme-control" role="group" aria-label="Tema da interface">
       {OPTIONS.map((option) => (
@@ -28,14 +30,6 @@ export function ThemeControl({ theme, preference, onChoose }: ThemeControlProps)
           {option.label}
         </button>
       ))}
-      <button
-        type="button"
-        className="theme-toggle"
-        aria-label={next === 'dark' ? 'Mudar para o tema escuro' : 'Mudar para o tema claro'}
-        onClick={() => onChoose(next)}
-      >
-        {next === 'dark' ? '☾' : '☀'}
-      </button>
     </div>
   );
 }

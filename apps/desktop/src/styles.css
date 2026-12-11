@@ -5896,22 +5896,6 @@ body {
   color: var(--green);
 }
 
-.theme-toggle {
-  width: 26px;
-  height: 26px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--muted);
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.theme-toggle:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-
 /* The Figma content column: 63px context bar, then a scrolling page. */
 .app-workspace {
   display: flex;

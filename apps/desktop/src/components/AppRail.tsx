@@ -1,5 +1,5 @@
 import type { AppView } from '../lib/views';
-import type { ResolvedTheme, ThemePreference } from '../lib/theme';
+import type { ThemePreference } from '../lib/theme';
 import { ThemeControl } from './ThemeControl';
 
 interface AppRailProps {
@@ -11,7 +11,6 @@ interface AppRailProps {
    * otherwise the LAN label the Figma frame prints at the bottom.
    */
   bridgeLabel: string | null;
-  theme: ResolvedTheme;
   themePreference: ThemePreference;
   onTheme: (preference: ThemePreference) => void;
 }
@@ -31,7 +30,6 @@ export function AppRail({
   onView,
   connected,
   bridgeLabel,
-  theme,
   themePreference,
   onTheme,
 }: AppRailProps) {
@@ -70,7 +68,7 @@ export function AppRail({
           </span>
           <span className="rail-status-muted">{bridgeLabel ?? 'rede local'}</span>
         </div>
-        <ThemeControl theme={theme} preference={themePreference} onChoose={onTheme} />
+        <ThemeControl preference={themePreference} onChoose={onTheme} />
       </div>
     </aside>
   );

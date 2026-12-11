@@ -302,9 +302,9 @@ function palette(dark: boolean) {
 
 /** Diff-line colours per change type: additions, deletions and untouched context. */
 function syntaxTone(styleSheet: Record<string, unknown>, kind: string): unknown {
-  return kind === 'add'
+  return kind === 'addition'
     ? styleSheet.syntaxadd
-    : kind === 'del'
+    : kind === 'deletion'
       ? styleSheet.syntaxdel
       : styleSheet.syntaxcontext;
 }
@@ -1464,9 +1464,9 @@ export default function App() {
                 // The patch line kind drives both the row background and the code tone.
                 const kind: string = String(line.type);
                 const row =
-                  kind === 'add'
+                  kind === 'addition'
                     ? styles.diffAddLine
-                    : kind === 'del'
+                    : kind === 'deletion'
                       ? styles.diffDelLine
                       : styles.diffContextLine;
                 return (
@@ -1474,7 +1474,7 @@ export default function App() {
                     key={`${hunk.id}-${index}`}
                     style={[styles.diffLine, row, syntaxTone(styles, kind) as never]}
                   >
-                    {kind === 'add' ? '+' : kind === 'del' ? '−' : ' '}
+                    {kind === 'addition' ? '+' : kind === 'deletion' ? '−' : ' '}
                     {line.content}
                   </Text>
                 );

@@ -1218,6 +1218,19 @@ export default function App() {
           Nada será gravado no projeto antes da sua aprovação.
         </Text>
       </View>
+      {chat?.messages.length || showTypingBubble ? (
+        <ScrollView
+          ref={messagesRef}
+          nestedScrollEnabled
+          style={[chatStyles.transcript, keyboardVisible && chatStyles.transcriptKeyboardOpen]}
+          contentContainerStyle={chatStyles.transcriptContent}
+        >
+          {(chat?.messages ?? []).map((message) => (
+            <ChatBubble key={message.id} message={message} />
+          ))}
+          {showTypingBubble ? <TypingBubble providerId={lastConversationalMessage?.providerId} /> : null}
+        </ScrollView>
+      ) : null}
       <View style={styles.card}>
         <View style={styles.cardSection}>
           <Text style={styles.fieldLabel}>Seu prompt</Text>

@@ -1440,7 +1440,11 @@ export default function App() {
                 <Pressable disabled={!connected} onPress={() => decidePatch(item, 'deny')}>
                   <Text style={styles.buttonQuietLabel}>Recusar</Text>
                 </Pressable>
-                <Pressable disabled={!connected} onPress={() => decidePatch(item, 'approve')}>
+                <Pressable
+                  style={styles.buttonPrimarySmall}
+                  disabled={!connected}
+                  onPress={() => decidePatch(item, 'approve')}
+                >
                   <Text style={styles.buttonPrimaryLabel}>Aprovar</Text>
                 </Pressable>
               </View>
@@ -1485,7 +1489,11 @@ export default function App() {
             <Pressable disabled={!connected} onPress={() => decidePatch(selectedPatch, 'deny')}>
               <Text style={styles.deny}>Recusar</Text>
             </Pressable>
-            <Pressable disabled={!connected} onPress={() => decidePatch(selectedPatch, 'approve')}>
+            <Pressable
+              style={styles.buttonPrimarySmall}
+              disabled={!connected}
+              onPress={() => decidePatch(selectedPatch, 'approve')}
+            >
               <Text style={styles.buttonPrimaryLabel}>Aprovar</Text>
             </Pressable>
           </View>

@@ -365,18 +365,6 @@ function formatMoment(value: string): string {
   return `há ${Math.round(hours / 24)} d`;
 }
 
-/** 14:32, the clock the status bar of the frame shows. */
-function clockLabel(): string {
-  const now = new Date();
-  return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-}
-
-/** What sits on the right of the status bar: the link, then the battery of the frame. */
-function statusMetaLabel(connected: boolean): string {
-  const link = connected ? '● conectado' : '○ offline';
-  return `${link} · 92%`;
-}
-
 const NAV_ITEMS: { id: 'projects' | 'prompt' | 'review' | 'settings'; label: string }[] = [
   { id: 'projects', label: 'Projetos' },
   { id: 'prompt', label: 'Prompt' },
@@ -1866,10 +1854,6 @@ export default function App() {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <StatusBar style={theme === 'dark' ? 'light' : 'dark'} />
-      <View style={styles.statusBar}>
-        <Text style={styles.statusTime}>{clockLabel()}</Text>
-        <Text style={styles.statusMeta}>{statusMetaLabel(connected)}</Text>
-      </View>
       <View style={styles.appBar}>
         <Text style={styles.appBarBrand}>Vektoris</Text>
         {canGoBack ? (
@@ -1961,17 +1945,6 @@ export default function App() {
 const createStyles = (c: ReturnType<typeof palette>) =>
   StyleSheet.create({
     screen: { flex: 1, backgroundColor: c.bg },
-    statusBar: {
-      height: 27,
-      paddingHorizontal: 20,
-      paddingVertical: 5,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      backgroundColor: c.canvas,
-    },
-    statusTime: { color: c.text, fontSize: 12, lineHeight: 17, fontWeight: '600' },
-    statusMeta: { color: c.muted, fontSize: 11, lineHeight: 16, fontWeight: '500' },
     appBar: {
       height: 51,
       paddingHorizontal: 20,

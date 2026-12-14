@@ -220,22 +220,21 @@ pub async fn run_cli_agent(
     if run_id.trim().is_empty() || run_id.len() > 128 {
         return Err("CLI run identifier is invalid".to_string());
     }
-    let shadow_path = {
+    let (shadow_path, workspace_root) = {
         let workspace = state.lock_workspace()?;
-        workspace
+        let shadow = workspace
             .shadow
             .as_ref()
             .map(|shadow| shadow.path.clone())
-            .ok_or_else(|| "no shadow worktree is attached".to_string())?
+            .ok_or_else(|| "no shadow worktree is attached".to_string())?;
+        (shadow, workspace.root.clone())
     };
     let command = match provider_id.as_str() {
         "opencode-cli" => {
             std::env::var("VEKTORIS_OPENCODE_BIN").unwrap_or_else(|_| "opencode".into())
         }
         "codex-cli" => std::env::var("VEKTORIS_CODEX_BIN").unwrap_or_else(|_| "codex".into()),
-        "copilot-cli" => {
-            std::env::var("VEKTORIS_COPILOT_BIN").unwrap_or_else(|_| "copilot".into())
-        }
+        "copilot-cli" => std::env::var("VEKTORIS_COPILOT_BIN").unwrap_or_else(|_| "copilot".into()),
         _ => return Err(format!("provider is not a CLI agent: {provider_id}")),
     };
     // Copilot keeps exact counters out of the transcript, so the run is asked to write
@@ -251,7 +250,12 @@ pub async fn run_cli_agent(
             .arg("--usage-output-file")
             .arg(path.to_string_lossy().to_string());
     }
-    spec = spec.cwd(shadow_path);
+    spec = spec
+        .cwd(shadow_path.clone())
+        .access_dirs(vektoris_core::cli::workspace_access_dirs(
+            &workspace_root,
+            &shadow_path,
+        ));
 
     let cancelled = Arc::new(AtomicBool::new(false));
     {

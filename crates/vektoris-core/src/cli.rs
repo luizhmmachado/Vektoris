@@ -31,6 +31,12 @@ pub struct CliSpec {
     pub args: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<PathBuf>,
+    /**
+     * Directories outside the workspace the agent may still read: a workspace
+     * that is only a meta-repository keeps its projects beside it, and the
+     * agent needs the real $HOME to see them.
+     */
+    pub access_dirs: Vec<PathBuf>,
     pub env: Vec<(String, String)>,
 }
 
@@ -41,6 +47,7 @@ impl CliSpec {
             command: command.into(),
             args: Vec::new(),
             cwd: None,
+            access_dirs: Vec::new(),
             env: Vec::new(),
         }
     }
@@ -52,6 +59,11 @@ impl CliSpec {
 
     pub fn cwd(mut self, path: impl Into<PathBuf>) -> Self {
         self.cwd = Some(path.into());
+        self
+    }
+
+    pub fn access_dirs(mut self, dirs: impl IntoIterator<Item = PathBuf>) -> Self {
+        self.access_dirs = dirs.into_iter().collect();
         self
     }
 
@@ -535,6 +547,63 @@ fn kill_process_tree(child: &mut std::process::Child) {
     let _ = child.kill();
 }
 
+/// The folders an agent working in `worktree` also needs to read. A workspace
+/// that is only a meta-repository keeps its projects in subfolders (or beside
+/// it), so the workspace root, its first-level folders and $HOME are granted
+/// as well; a plain workspace grants just its worktree, which is what the CLI
+/// already allows by default.
+pub fn workspace_access_dirs(workspace_root: &Path, worktree: &Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut add = |dir: PathBuf| {
+        if !dir.as_os_str().is_empty() && dir.is_dir() && !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    };
+    add(worktree.to_path_buf());
+    add(workspace_root.to_path_buf());
+    if let Ok(entries) = std::fs::read_dir(workspace_root) {
+        let mut children: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir() && !path.ends_with(".git"))
+            .collect();
+        children.sort();
+        for child in children {
+            add(child);
+        }
+    }
+    add(home_dir().unwrap_or_default());
+    dirs
+}
+
+/// Whether the CLI treats `--add-dir` as an allowlist, in which case the
+/// session directory has to be granted too: the worktree lives elsewhere.
+pub fn grants_dirs_via_flag(provider_id: &str) -> bool {
+    provider_id == "copilot-cli"
+}
+
+/// The agent may read the project it works on and the folders it lives in.
+/// A directory that does not exist would only make the CLI complain.
+pub fn grant_dirs(spec: &CliSpec) -> Vec<PathBuf> {
+    if !grants_dirs_via_flag(&spec.provider_id) {
+        return Vec::new();
+    }
+    let mut granted: Vec<PathBuf> = Vec::new();
+    let candidates = spec.cwd.iter().chain(spec.access_dirs.iter()).cloned();
+    for dir in candidates {
+        if dir.is_dir() && !granted.contains(&dir) {
+            granted.push(dir);
+        }
+    }
+    granted
+}
+
+fn grant_dir_flags(command: &mut Command, spec: &CliSpec) {
+    for dir in grant_dirs(spec) {
+        command.arg("--add-dir").arg(dir);
+    }
+}
+
 fn run_process_inner<F>(
     spec: &CliSpec,
     on_line: F,
@@ -562,6 +631,7 @@ where
     if let Some(cwd) = &spec.cwd {
         command.current_dir(cwd);
     }
+    grant_dir_flags(&mut command, spec);
     for (key, value) in &spec.env {
         command.env(key, value);
     }
@@ -726,6 +796,10 @@ where
 
     let mut command = CommandBuilder::new(executable);
     command.args(&spec.args);
+    for dir in grant_dirs(spec) {
+        command.arg("--add-dir");
+        command.arg(dir);
+    }
     if let Some(cwd) = &spec.cwd {
         command.cwd(cwd);
     }
@@ -832,6 +906,43 @@ mod tests {
         );
 
         assert!(run_spec("groq", "x", None, None).is_err());
+    }
+
+    #[test]
+    fn grants_the_worktree_and_the_workspace_to_a_list_cli() {
+        // A meta-repository keeps the project it works on in a subfolder.
+        let temp = tempfile::TempDir::new().expect("temp");
+        let workspace = temp.path().join("workspace");
+        let project = workspace.join("caixa-core");
+        let worktree = temp.path().join("worktrees").join("hotfix-shadow");
+        for dir in [&workspace, &project, &worktree] {
+            std::fs::create_dir_all(dir).expect("dirs");
+        }
+
+        let dirs = workspace_access_dirs(&workspace, &worktree);
+        assert_eq!(dirs.first(), Some(&worktree));
+        assert!(dirs.contains(&workspace));
+        assert!(dirs.contains(&project));
+        // Nothing is repeated, and a missing workspace does not sneak in.
+        assert_eq!(
+            dirs.len(),
+            dirs.iter().collect::<std::collections::HashSet<_>>().len()
+        );
+        let ghost = workspace_access_dirs(&temp.path().join("ghost"), &worktree);
+        assert!(!ghost.contains(&temp.path().join("ghost")));
+
+        // Only the CLIs that take an allowlist receive the flag; the others
+        // would refuse an argument they do not know.
+        assert!(grants_dirs_via_flag("copilot-cli"));
+        assert!(!grants_dirs_via_flag("codex-cli"));
+        let spec = CliSpec::new("copilot-cli", "copilot")
+            .cwd(&worktree)
+            .access_dirs(vec![workspace.clone(), project.clone()]);
+        assert_eq!(grant_dirs(&spec).len(), 3);
+        let elsewhere = CliSpec::new("codex-cli", "codex")
+            .cwd(&worktree)
+            .access_dirs(vec![workspace.clone()]);
+        assert!(grant_dirs(&elsewhere).is_empty());
     }
 
     #[test]

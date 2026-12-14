@@ -133,6 +133,7 @@ pub fn cli_status_spec(provider_id: &str) -> Option<CliSpec> {
         command: login.command,
         args,
         cwd: login.cwd,
+        access_dirs: login.access_dirs,
         env: login.env,
     })
 }
@@ -340,6 +341,7 @@ pub fn copilot_probe_spec(provider_id: &str) -> Option<CliSpec> {
             "--no-ask-user".to_string(),
         ],
         cwd: login.cwd,
+        access_dirs: login.access_dirs,
         env: login.env,
     })
 }

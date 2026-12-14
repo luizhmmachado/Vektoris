@@ -6,7 +6,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 use uuid::Uuid;
 use vektoris_core::chain::ChainConfig;
-use vektoris_core::cli::{login_spec, run_pty, run_spec, PtyControl};
+use vektoris_core::cli::{login_spec, run_pty, run_spec, workspace_access_dirs, PtyControl};
 use vektoris_core::credentials::CredentialStatus;
 use vektoris_core::patch::{ApplyOutcome, HunkDecision, PatchRecord, PatchStatus};
 use vektoris_core::worktree::ShadowWorktree;
@@ -734,16 +734,17 @@ pub fn run_cli_task(
         return Err("the prompt must not be empty".to_string());
     }
 
-    let shadow_path = {
+    let (shadow_path, workspace_root) = {
         let workspace = state.lock_workspace()?;
-        workspace
+        let shadow = workspace
             .shadow
             .as_ref()
             .map(|shadow| shadow.path.clone())
-            .ok_or_else(|| "no shadow worktree is attached".to_string())?
+            .ok_or_else(|| "no shadow worktree is attached".to_string())?;
+        (shadow, workspace.root.clone())
     };
 
-    if let Ok(shadow) = ShadowWorktree::attach(&state.lock_workspace()?.root, &shadow_path) {
+    if let Ok(shadow) = ShadowWorktree::attach(&workspace_root, &shadow_path) {
         let _ = shadow.reset();
     }
 
@@ -752,13 +753,15 @@ pub fn run_cli_task(
         .get(&provider_id)
         .and_then(|entry| entry.model.clone())
         .or_else(|| state.default_model_for(&provider_id));
+    let access_dirs = workspace_access_dirs(&workspace_root, &shadow_path);
     let spec = run_spec(
         &provider_id,
         prompt.trim(),
         model.as_deref(),
         Some(shadow_path.clone()),
     )
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| error.to_string())?
+    .access_dirs(access_dirs.clone());
     let fallback_cli = {
         let chain = state.lock_chain()?;
         let start = chain
@@ -823,6 +826,7 @@ pub fn run_cli_task(
         let mut active_provider = provider_for_thread.clone();
         let mut active_model = model_for_thread.clone();
         let mut active_spec = spec;
+        let access_dirs_for_thread = access_dirs.clone();
         let mut fallback_index = 0usize;
         let output = loop {
             let output = run_pty(&active_spec, Some(control.clone()), |chunk, _| {
@@ -872,7 +876,9 @@ pub fn run_cli_task(
                 active_model.as_deref(),
                 Some(shadow_for_thread.clone()),
             ) {
-                Ok(next_spec) => active_spec = next_spec,
+                Ok(next_spec) => {
+                    active_spec = next_spec.access_dirs(access_dirs_for_thread.clone())
+                }
                 Err(error) => break Err(error),
             }
             if let Ok(mut workspace) = inner.workspace.lock() {

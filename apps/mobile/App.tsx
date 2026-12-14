@@ -1397,7 +1397,9 @@ export default function App() {
           {(chat?.messages ?? []).map((message) => (
             <ChatBubble key={message.id} message={message} />
           ))}
-          {showTypingBubble ? <TypingBubble providerId={lastConversationalMessage?.providerId} /> : null}
+          {showTypingBubble ? (
+            <TypingBubble providerId={lastConversationalMessage?.providerId} />
+          ) : null}
         </ScrollView>
       ) : null}
       <View style={styles.card}>
@@ -1530,12 +1532,19 @@ export default function App() {
     void saveChain(next);
   };
 
+  type ChainEntryLike = { providerId: string; enabled: boolean };
   const moveProvider = (providerId: string, direction: -1 | 1) => {
     const from = chainEntries.findIndex((entry) => entry.providerId === providerId);
     const to = from + direction;
     if (from < 0 || to < 0 || to >= chainEntries.length) return;
-    const next = [...chainEntries];
-    [next[from], next[to]] = [next[to], next[from]];
+    // Os índices vieram do findIndex e do limite acima, mas o tsc não sabe disso:
+    // remontar a lista mantém a troca sem prometer que os itens existem.
+    const next: ChainEntryLike[] = [];
+    chainEntries.forEach((entry, position) => {
+      if (position === from) next.push(chainEntries[to] ?? entry);
+      else if (position === to) next.push(chainEntries[from] ?? entry);
+      else next.push(entry);
+    });
     void saveChain(next);
   };
 
@@ -1919,7 +1928,7 @@ export default function App() {
             <Text style={styles.pageTitle}>Dispositivos</Text>
             <Text style={styles.pageSubtitle}>
               {pairing
-                ? `Você está usando ${statusMetaLabel(connected)} no ${hostLabelOrDesktop(activeHost, pairing)}.`
+                ? `Você está usando ${connected ? 'Conexão LAN' : 'o armazenamento do celular'} no ${hostLabelOrDesktop(activeHost, pairing)}.`
                 : 'Este celular ainda não está pareado com nenhum desktop.'}
             </Text>
           </View>

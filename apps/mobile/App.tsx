@@ -36,6 +36,10 @@ import {
   type ProjectSummary,
   type SessionChatMessage,
   highlightCodeLine,
+  parseMarkdown,
+  isSafeHref,
+  type InlineSpan,
+  type MarkdownBlock,
 } from '@vektoris/shared-protocol';
 import {
   notificationsAvailable,
@@ -151,6 +155,179 @@ function orderCandidates(pairing: PairingPayload, preferred: string | null): str
   if (!preferred || !urls.includes(preferred)) return urls;
   return [preferred, ...urls.filter((url) => url !== preferred)];
 }
+/** One inline run: bold, italic, strikethrough, code and links, as spans. */
+function MarkdownSpans({ spans, color }: { spans: InlineSpan[]; color: string }) {
+  return (
+    <>
+      {spans.map((span, index) => {
+        switch (span.type) {
+          case 'strong':
+            return (
+              <Text key={index} style={[chatStyles.bubbleText, { color, fontWeight: '700' }]}>
+                {span.text}
+              </Text>
+            );
+          case 'em':
+            return (
+              <Text key={index} style={[chatStyles.bubbleText, { color, fontStyle: 'italic' }]}>
+                {span.text}
+              </Text>
+            );
+          case 'strike':
+            return (
+              <Text
+                key={index}
+                style={[chatStyles.bubbleText, { color, textDecorationLine: 'line-through' }]}
+              >
+                {span.text}
+              </Text>
+            );
+          case 'code':
+            return (
+              <Text
+                key={index}
+                style={[
+                  chatStyles.bubbleText,
+                  { color, fontFamily: Platform.select({ default: 'monospace' }), opacity: 0.95 },
+                ]}
+              >
+                {span.text}
+              </Text>
+            );
+          case 'link':
+            return (
+              <Text
+                key={index}
+                style={[chatStyles.bubbleText, { color, textDecorationLine: 'underline' }]}
+                onPress={() => {
+                  if (isSafeHref(span.href)) void Linking.openURL(span.href).catch(() => {});
+                }}
+              >
+                {span.text}
+              </Text>
+            );
+          default:
+            return (
+              <Text key={index} style={[chatStyles.bubbleText, { color }]}>
+                {span.text}
+              </Text>
+            );
+        }
+      })}
+    </>
+  );
+}
+
+/**
+ * An AI answer drawn as the Markdown it is written in, so what the model
+ * emphasized does not reach the reader as a pair of asterisks.
+ */
+function MarkdownText({ text, color }: { text: string; color: string }) {
+  const blocks: MarkdownBlock[] = parseMarkdown(text);
+  return (
+    <View>
+      {blocks.map((block, index) => {
+        switch (block.type) {
+          case 'heading':
+            return (
+              <Text
+                key={index}
+                style={[
+                  chatStyles.bubbleText,
+                  {
+                    color,
+                    fontWeight: '700',
+                    fontSize: block.level <= 3 ? 15 : 13.5,
+                    marginBottom: 4,
+                  },
+                ]}
+              >
+                <MarkdownSpans spans={block.spans} color={color} />
+              </Text>
+            );
+          case 'code':
+            return (
+              <View key={index} style={markdownStyles.codeBlock}>
+                <Text style={markdownStyles.codeText} selectable>
+                  {block.text}
+                </Text>
+              </View>
+            );
+          case 'list': {
+            const marker = (position: number) =>
+              block.ordered ? `${block.start + position}.` : '•';
+            return (
+              <View key={index} style={markdownStyles.list}>
+                {block.items.map((item, position) => (
+                  <View key={position} style={markdownStyles.listRow}>
+                    <Text style={[chatStyles.bubbleText, { color }]}>{`${marker(position)} `}</Text>
+                    <View style={markdownStyles.listBody}>
+                      <Text style={[chatStyles.bubbleText, { color }]}>
+                        <MarkdownSpans spans={item} color={color} />
+                      </Text>
+                    </View>
+                  </View>
+                ))}
+              </View>
+            );
+          }
+          case 'quote':
+            return (
+              <View key={index} style={markdownStyles.quote}>
+                <Text style={[chatStyles.bubbleText, { color }]}>
+                  <MarkdownSpans spans={block.spans} color={color} />
+                </Text>
+              </View>
+            );
+          case 'rule':
+            return <View key={index} style={markdownStyles.rule} />;
+          default:
+            return (
+              <Text key={index} style={[chatStyles.bubbleText, { color, marginBottom: 6 }]}>
+                <MarkdownSpans spans={block.spans} color={color} />
+              </Text>
+            );
+        }
+      })}
+    </View>
+  );
+}
+
+/** The few surfaces a block needs; colours come from the caller. */
+const markdownStyles = StyleSheet.create({
+  codeBlock: {
+    marginBottom: 8,
+    padding: 6,
+    borderRadius: 6,
+    backgroundColor: 'rgba(127, 127, 127, 0.14)',
+  },
+  codeText: {
+    fontFamily: Platform.select({ default: 'monospace' }),
+    fontSize: 12,
+    lineHeight: 18,
+  },
+  list: {
+    marginBottom: 6,
+  },
+  listRow: {
+    flexDirection: 'row',
+  },
+  listBody: {
+    flex: 1,
+  },
+  quote: {
+    marginBottom: 8,
+    paddingLeft: 9,
+    borderLeftWidth: 2,
+    borderLeftColor: 'rgba(127, 127, 127, 0.5)',
+  },
+  rule: {
+    height: 1,
+    marginVertical: 8,
+    backgroundColor: 'rgba(127, 127, 127, 0.3)',
+  },
+});
+
 function ChatBubble({ message }: { message: SessionChatMessage }) {
   if (message.role === 'tool') {
     return (
@@ -166,7 +343,11 @@ function ChatBubble({ message }: { message: SessionChatMessage }) {
   return (
     <View style={[chatStyles.bubble, mine ? chatStyles.userBubble : chatStyles.assistantBubble]}>
       <Text style={chatStyles.bubbleMeta}>{mine ? 'você' : (message.providerId ?? 'IA')}</Text>
-      <Text style={chatStyles.bubbleText}>{message.content ?? '…'}</Text>
+      {message.content ? (
+        <MarkdownText text={message.content} color={chatStyles.bubbleText.color} />
+      ) : (
+        <Text style={chatStyles.bubbleText}>…</Text>
+      )}
     </View>
   );
 }

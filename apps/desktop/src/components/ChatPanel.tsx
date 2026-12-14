@@ -5,6 +5,7 @@ import type {
   ChatSessionSummary,
   ProviderPreset,
 } from '../lib/types';
+import { Markdown } from './Markdown';
 
 interface ChatPanelProps {
   sessions: ChatSessionSummary[];
@@ -67,7 +68,7 @@ function MessageBubble({
         <span>{timeLabel(message.createdAt)}</span>
       </header>
       <div className="chat-message-body">
-        {message.content && message.content.length > 0 ? message.content : '…'}
+        {message.content && message.content.length > 0 ? <Markdown text={message.content} /> : '…'}
       </div>
     </article>
   );
@@ -231,7 +232,7 @@ export function ChatPanel({
               </span>
             </header>
             <div className="chat-message-body">
-              {streaming.text || '…'}
+              {streaming.text ? <Markdown text={streaming.text} /> : '…'}
               <span className="chat-caret" aria-hidden="true" />
             </div>
           </article>

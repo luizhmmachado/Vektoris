@@ -6,5 +6,6 @@ export * from './handoff.js';
 export * from './bridge.js';
 export * from './transport.js';
 export * from './highlight.js';
+export * from './markdown.js';
 
 export const SHARED_PROTOCOL_VERSION = 1 as const;

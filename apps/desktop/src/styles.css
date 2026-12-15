@@ -6036,6 +6036,12 @@ body {
   line-height: 17px;
 }
 
+.context-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
 .page-scroll {
   flex: 1;
   min-height: 0;

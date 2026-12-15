@@ -1055,7 +1055,19 @@ export function App() {
                   view === 'prompt' ? 'Prompt' : view === 'review' ? 'Revisão' : 'Configurações'
                 }`}
           </span>
-          <span className="context-branch">Branch: {payload.workspace.branch || 'main'}</span>
+          <div className="context-actions">
+            <span className="context-branch">Branch: {payload.workspace.branch || 'main'}</span>
+            <button
+              type="button"
+              className="mini-button"
+              onClick={() => setCenterView('chat')}
+              disabled={!hasWorkspace}
+              aria-label="Abrir conversa com a IA"
+              title="Abrir conversa com a IA"
+            >
+              Conversa
+            </button>
+          </div>
         </header>
 
         {error ? (

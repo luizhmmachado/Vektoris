@@ -16,16 +16,18 @@ function readText(record: Record<string, unknown> | null, key: string): string {
 
 /**
  * Options that make a non-interactive run behave like the other CLI agents:
- * `--silent` keeps stdout as pure JSONL, `--no-ask-user` skips the clarifying
- * questions no one can answer, and `--allow-all-tools` lets the agent edit the
- * shadow worktree. Copilot denies write tools when nobody can approve them, so
- * the flag is what makes a real task possible in an unattended run.
+ * `--silent` keeps stdout as pure JSONL and `--allow-all` pre-approves tools,
+ * paths and URLs, because a run nobody answers would stop at the first request.
+ * `--no-ask-user` skips the clarifying questions no one can answer either.
+ *
+ * With the blanket approval off, Rust swaps these for `--acp` and answers each
+ * permission request with the user: the prompt travels in the session instead.
  */
 const NON_INTERACTIVE_ARGS = [
   '--output-format',
   'json',
   '--silent',
-  '--allow-all-tools',
+  '--allow-all',
   '--no-ask-user',
 ];
 

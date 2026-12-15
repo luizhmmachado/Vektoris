@@ -56,6 +56,11 @@ pub struct AppPreferences {
     pub learn_preferences: bool,
     /// Credit the model that produced the patches as a co-author of the commit.
     pub commit_co_authors: bool,
+    /// The agent works without asking: file edits, shell commands and sites run
+    /// on their own. On by default, because a CLI nobody can answer would stop
+    /// at the first permission request. Off, every request lands on the window
+    /// and on the paired phone, and the agent waits for a yes.
+    pub allow_all_permissions: bool,
 }
 
 impl Default for AppPreferences {
@@ -63,6 +68,7 @@ impl Default for AppPreferences {
         Self {
             learn_preferences: true,
             commit_co_authors: true,
+            allow_all_permissions: true,
         }
     }
 }

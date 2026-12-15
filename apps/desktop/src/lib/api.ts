@@ -385,7 +385,11 @@ export const api = {
   appPreferences: (): Promise<AppPreferences> =>
     isTauri()
       ? invoke<AppPreferences>('app_preferences')
-      : Promise.resolve({ learnPreferences: true, commitCoAuthors: true }),
+      : Promise.resolve({
+          learnPreferences: true,
+          commitCoAuthors: true,
+          allowAllPermissions: true,
+        }),
   saveAppPreferences: (input: AppPreferences): Promise<AppPreferences> =>
     isTauri() ? invoke<AppPreferences>('save_app_preferences', { ...input }) : desktopOnly(),
   readProjectContext: (): Promise<ProjectContext | null> =>

@@ -85,8 +85,12 @@ describe('exports', () => {
   });
 
   it('describes the switches that change behaviour', () => {
-    expect(preferencesSummary({ learnPreferences: false, commitCoAuthors: true })).toContain(
-      'Co-autores nos commits: ligado',
-    );
+    expect(
+      preferencesSummary({
+        learnPreferences: false,
+        commitCoAuthors: true,
+        allowAllPermissions: true,
+      }),
+    ).toContain('Co-autores nos commits: ligado');
   });
 });

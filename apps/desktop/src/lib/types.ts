@@ -327,6 +327,11 @@ export interface CommitOutcome {
 export interface AppPreferences {
   learnPreferences: boolean;
   commitCoAuthors: boolean;
+  /**
+   * The AI acts on its own: edits, commands and sites without asking. Off, every
+   * permission request lands on this window and on the paired phone.
+   */
+  allowAllPermissions: boolean;
 }
 
 /** What the Runtime tab shows about the companion's project permissions. */

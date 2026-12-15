@@ -11,6 +11,8 @@ use std::sync::{
 
 use tauri::{AppHandle, Emitter, State};
 use vektoris_core::cli::{run_process_with_cancel, CliSpec};
+
+use crate::acp::run_session as run_acp_session;
 use vektoris_core::session::{
     AttemptInput, AttemptRecord, NewSessionMessage, ProviderHealthRecord, SessionDetail,
     SessionMessage, SessionSummary,
@@ -237,15 +239,20 @@ pub async fn run_cli_agent(
         "copilot-cli" => std::env::var("VEKTORIS_COPILOT_BIN").unwrap_or_else(|_| "copilot".into()),
         _ => return Err(format!("provider is not a CLI agent: {provider_id}")),
     };
-    // Copilot keeps exact counters out of the transcript, so the run is asked to write
-    // them to a file this side owns; the front end only receives the parsed numbers.
+    // Copilot keeps exact counters out of the transcript, so the run writes them into
+    // a file this side owns; the front end only receives the parsed numbers. ACP
+    // refuses to run next to that flag and answers with the counters instead, and the
+    // session writes those into the same file: one reader serves both modes.
+    let talks_to_us = vektoris_core::cli::asks_before_acting(&provider_id);
     let counters_path = (usage_file.unwrap_or(false) && provider_id == "copilot-cli")
         .then(vektoris_core::cli::copilot_usage_path);
+    let flag_path = counters_path.clone().filter(|_| !talks_to_us);
+    let usage_sink = counters_path.clone().filter(|_| talks_to_us);
     let mut spec = CliSpec::new(provider_id.clone(), command);
     for arg in args {
         spec = spec.arg(arg);
     }
-    if let Some(path) = counters_path.as_ref() {
+    if let Some(path) = flag_path.as_ref() {
         spec = spec
             .arg("--usage-output-file")
             .arg(path.to_string_lossy().to_string());
@@ -272,8 +279,22 @@ pub async fn run_cli_agent(
 
     let provider = provider_id.clone();
     let run_cancelled = cancelled.clone();
+    // Without the blanket approval the agent asks before using a tool, and the
+    // question lands here: the window and the phone answer it, one request at a time.
+    let approval = crate::consent::approval(&app, &state, &provider);
+    // Both channels read the prompt from the arguments: `-p` takes it as a value,
+    // ACP sends it as the first message of the session.
+    let prompt = match spec.args.last() {
+        Some(prompt) => prompt.clone(),
+        None => return Err("the CLI run carries no prompt".to_string()),
+    };
+    let talks_to_us = vektoris_core::cli::asks_before_acting(&provider);
     let joined = tauri::async_runtime::spawn_blocking(move || {
-        run_process_with_cancel(&spec, |_line, _kind| {}, run_cancelled)
+        if talks_to_us {
+            run_acp_session(&spec, &prompt, approval, run_cancelled, usage_sink)
+        } else {
+            run_process_with_cancel(&spec, |_line, _kind| {}, run_cancelled)
+        }
     })
     .await;
     if let Ok(mut runs) = state.inner.cli_runs.lock() {

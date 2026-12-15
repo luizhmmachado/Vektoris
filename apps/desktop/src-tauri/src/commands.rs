@@ -1251,10 +1251,12 @@ pub fn save_app_preferences(
     state: State<'_, AppState>,
     learn_preferences: bool,
     commit_co_authors: bool,
+    allow_all_permissions: bool,
 ) -> Result<serde_json::Value, String> {
     let next = crate::state::AppPreferences {
         learn_preferences,
         commit_co_authors,
+        allow_all_permissions,
     };
     let saved = state.save_preferences(next)?;
     serde_json::to_value(saved).map_err(|error| error.to_string())

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { AppRail } from './components/AppRail';
 import { ChatPanel } from './components/ChatPanel';
+import { CommandBar } from './components/CommandBar';
 import { CommitDialog } from './components/CommitDialog';
 import { ProjectsScreen } from './components/ProjectsScreen';
 import { PromptScreen } from './components/PromptScreen';
@@ -94,6 +95,7 @@ export function App() {
   const [preferences, setPreferences] = useState<AppPreferences>({
     learnPreferences: true,
     commitCoAuthors: true,
+    allowAllPermissions: true,
   });
   const [viewMode, setViewMode] = useState<'split' | 'unified'>('split');
   // Settings lives in the shell now, so the old sheet flag is only read by the
@@ -916,6 +918,21 @@ export function App() {
     void sendPrompt(prompt, sessionId);
   };
 
+  /** Answers the request waiting for this window, from wherever it was asked. */
+  const answerRequest = (request: { id: string; description: string }, approved: boolean) => {
+    setCommandRequest(null);
+    void api.resolvePendingCommand(approved).then((answered) => {
+      setToast({
+        kind: 'info',
+        message: !answered
+          ? 'Esse pedido já foi respondido em outro lugar.'
+          : approved
+            ? `Autorizado: ${request.description.split('\n')[0]}`
+            : 'Comando recusado',
+      });
+    });
+  };
+
   const handleSendCommand = () => {
     const prompt = command.trim();
     if (!prompt) {
@@ -926,20 +943,10 @@ export function App() {
     if (commandRequest) {
       const decision = prompt.toLowerCase();
       const approve = ['s', 'sim', 'y', 'yes', 'roda', 'autorizo'].includes(decision);
-      const request = commandRequest;
-      setCommandRequest(null);
+      answerRequest(commandRequest, approve);
       setCommand('');
-      void api.resolvePendingCommand(approve).then((answered) => {
-        setToast({
-          kind: 'info',
-          message: !answered
-            ? 'Esse pedido já foi respondido em outro lugar.'
-            : approve
-              ? `Autorizado: ${request.description.split('\n')[0]}`
-              : 'Comando recusado',
-        });
-        if (!approve) setCommand(prompt);
-      });
+      // A refusal keeps the words: they were probably the next prompt.
+      if (!approve) setCommand(prompt);
       return;
     }
     if (running && processId) {
@@ -1121,6 +1128,29 @@ export function App() {
                 onPickFolder={() => void handleOpenWorkspace()}
               />
             )
+          ) : null}
+
+          {/* Below the review, so a permission request never hides the diff. */}
+          {view === 'review' && hasWorkspace ? (
+            <CommandBar
+              value={command}
+              mode="auto"
+              running={running}
+              busy={busy}
+              sessionId={activeSessionId ?? '0000'}
+              onChange={setCommand}
+              // The bar keeps its own words in the box; routing follows the chain.
+              onModeChange={() => undefined}
+              onSend={handleSendCommand}
+              onCancel={handleCancel}
+              placeholder={
+                commandRequest ? 'Sim para autorizar, qualquer outra resposta recusa' : undefined
+              }
+              request={commandRequest}
+              onDecide={(approved) => {
+                if (commandRequest) answerRequest(commandRequest, approved);
+              }}
+            />
           ) : null}
 
           {view === 'settings' ? (

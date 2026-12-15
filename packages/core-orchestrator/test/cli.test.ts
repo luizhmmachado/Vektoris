@@ -215,7 +215,7 @@ describe('Copilot CLI adapter', () => {
     expect(spec.cwd).toBe('/shadow/workspace');
     expect(spec.args.slice(0, 2)).toEqual(['-p', expect.stringContaining('Fix the redirect')]);
     // Approvals cannot be answered from a non-interactive run.
-    expect(spec.args).toEqual(expect.arrayContaining(['--silent', '--allow-all-tools']));
+    expect(spec.args).toEqual(expect.arrayContaining(['--silent', '--allow-all']));
     // Verified against Copilot CLI 1.0.122: no human can answer the clarifying questions.
     expect(spec.args).toContain('--no-ask-user');
     expect(spec.args).toEqual(expect.arrayContaining(['--model', 'gpt-5.3-codex']));

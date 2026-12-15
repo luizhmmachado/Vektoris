@@ -585,13 +585,13 @@ describe('runAgentTask', () => {
 
     expect(result.providerId).toBe('copilot-cli');
     expect(result.content).toBe('pronto');
-    // The counters file is Rust's job: the front end only flags that it is wanted.
-    expect(api.runCliAgent).toHaveBeenCalledWith(
-      'copilot-cli',
-      expect.arrayContaining(['--output-format', 'json', '--allow-all-tools']),
-      expect.any(String),
-      true,
-    );
+    // The flags are Rust's job (`run_cli_agent` builds them from the permissions
+    // setting); here the front end only sends the prompt and asks for the counters file.
+    const [providerId, args, runId, wantsUsageFile] = api.runCliAgent.mock.calls[0] ?? [];
+    expect(providerId).toBe('copilot-cli');
+    expect(args).toEqual(expect.arrayContaining(['-p']));
+    expect(runId).toEqual(expect.any(String));
+    expect(wantsUsageFile).toBe(true);
   });
 
   it('treats a CLI completion as the final answer without re-running its tools', async () => {

@@ -1,3 +1,4 @@
+mod acp;
 mod bridge;
 mod chat;
 mod cloud;

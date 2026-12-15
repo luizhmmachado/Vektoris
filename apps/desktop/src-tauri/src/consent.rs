@@ -7,6 +7,7 @@
 
 use std::io::Read;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -90,6 +91,12 @@ pub fn spec(tool: &str) -> Option<ToolSpec> {
     TOOLS.iter().find(|entry| entry.id == tool).copied()
 }
 
+/// A request from a CLI agent that wants to use one of its own tools. It is
+/// not in `TOOLS`: that list is what Vektoris may run by itself, with a fixed
+/// command line, while here the agent already knows what it wants to do.
+pub const AGENT_PERMISSION: &str = "agent_permission";
+pub const AGENT_PERMISSION_DESCRIPTION: &str = "o agente pediu para usar esta ferramenta";
+
 /// Only `pnpm run` takes a value, and only a script name: it is passed as an
 /// argument (never through a shell) and anything option-like is refused.
 fn is_script_name(value: &str) -> bool {
@@ -148,14 +155,25 @@ pub fn request(
     model: Option<String>,
     session_id: Option<String>,
 ) -> Result<PendingCommand, String> {
-    let line = match program_for(tool, argument.as_deref()) {
-        Some((_, _, line)) => line,
-        None if spec(tool).is_some() => return Err(format!("argumento inválido para {tool}")),
-        None => return Err(format!("ferramenta desconhecida: {tool}")),
-    };
-    let description = match spec(tool) {
-        Some(spec) => format!("{}\n({line})", spec.description),
-        None => line,
+    // The agent brings its own request: there is no command line to check,
+    // because what it will run is the tool it describes.
+    let description = if tool == AGENT_PERMISSION {
+        let argument = argument
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let argument = argument.ok_or_else(|| format!("argumento inválido para {tool}"))?;
+        format!("{}\n({argument})", AGENT_PERMISSION_DESCRIPTION)
+    } else {
+        let line = match program_for(tool, argument.as_deref()) {
+            Some((_, _, line)) => line,
+            None if spec(tool).is_some() => return Err(format!("argumento inválido para {tool}")),
+            None => return Err(format!("ferramenta desconhecida: {tool}")),
+        };
+        match spec(tool) {
+            Some(spec) => format!("{}\n({line})", spec.description),
+            None => line,
+        }
     };
     let pending = PendingCommand {
         id: format!("cmd_{}", uuid::Uuid::new_v4()),
@@ -307,20 +325,10 @@ pub fn run(tool: &str, argument: Option<&str>, root: &std::path::Path) -> Comman
     }
 }
 
-/// One request, end to end: tell both surfaces, wait for the answer, run it.
-pub async fn execute(
-    app: &AppHandle,
-    state: &AppState,
-    tool: String,
-    argument: Option<String>,
-    provider_id: Option<String>,
-    model: Option<String>,
-    session_id: Option<String>,
-) -> Result<CommandOutcome, String> {
-    let hub = &state.inner.bridge;
-    let pending = request(hub, &tool, argument.clone(), provider_id, model, session_id)?;
-    // Both surfaces are told at once: the phone approves with a button, the
-    // window with its next prompt, and whoever answers first wins.
+/// Shows one request on the window and on every paired phone. Both surfaces
+/// are told at once: the phone approves with a button, the window with its
+/// next prompt, and whoever answers first decides.
+pub fn announce(app: &AppHandle, hub: &BridgeHub, pending: &PendingCommand) {
     hub.publish(pending_event(hub));
     let _ = app.emit(
         EVENT_TOAST,
@@ -333,6 +341,45 @@ pub async fn execute(
         "vektoris://command-request",
         json!({ "id": pending.id, "description": pending.description, "tool": pending.tool }),
     );
+}
+
+/// A request the window and the phone both answer, waited on with a deadline.
+/// `None` means nobody answered in time, which is a refusal.
+pub async fn ask(
+    app: &AppHandle,
+    hub: &BridgeHub,
+    tool: &str,
+    argument: Option<String>,
+    provider_id: Option<String>,
+    model: Option<String>,
+    session_id: Option<String>,
+) -> Option<bool> {
+    let pending = match request(hub, tool, argument, provider_id, model, session_id) {
+        Ok(pending) => pending,
+        Err(error) => {
+            let _ = app.emit(EVENT_TOAST, json!({ "kind": "warning", "message": error }));
+            return Some(false);
+        }
+    };
+    announce(app, hub, &pending);
+    let answer = wait_for_answer(hub, &pending.id).await;
+    hub.publish(pending_event(hub));
+    answer
+}
+
+/// One request, end to end: tell both surfaces, wait for the answer, run it.
+pub async fn execute(
+    app: &AppHandle,
+    state: &AppState,
+    tool: String,
+    argument: Option<String>,
+    provider_id: Option<String>,
+    model: Option<String>,
+    session_id: Option<String>,
+) -> Result<CommandOutcome, String> {
+    let hub = &state.inner.bridge;
+    let pending = request(hub, &tool, argument.clone(), provider_id, model, session_id)?;
+    announce(app, hub, &pending);
     let answer = wait_for_answer(hub, &pending.id).await;
     hub.publish(pending_event(hub));
     match answer {
@@ -377,6 +424,30 @@ pub async fn execute(
             Ok(outcome)
         }
     }
+}
+
+/// The agent's permission requests become Vektoris requests, so a CLI that
+/// would otherwise stop at its first tool call keeps working with the user's
+/// answers. The ask happens on the async runtime: the agent side waits in a
+/// worker thread, and a blocking wait there would starve the answer.
+pub fn approval(app: &AppHandle, state: &AppState, provider_id: &str) -> crate::acp::Approval {
+    let app = app.clone();
+    let hub = state.inner.bridge.clone();
+    let provider = provider_id.to_string();
+    Arc::new(move |description: &str| {
+        let (app, hub, provider) = (app.clone(), hub.clone(), provider.clone());
+        let description = description.to_string();
+        tauri::async_runtime::block_on(ask(
+            &app,
+            &hub,
+            AGENT_PERMISSION,
+            Some(description),
+            Some(provider),
+            None,
+            None,
+        ))
+        .unwrap_or(false)
+    })
 }
 
 /// Requests waiting for an answer, for `hello_event` and the window menu.

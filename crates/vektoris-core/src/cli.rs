@@ -374,6 +374,18 @@ pub fn run_spec(
     model: Option<&str>,
     cwd: Option<PathBuf>,
 ) -> CoreResult<CliSpec> {
+    run_spec_with_permissions(provider_id, prompt, model, cwd, true)
+}
+
+/// Whether the CLI may act on its own. `false` keeps every permission request
+/// in front of the user instead of pre-approving it.
+pub fn run_spec_with_permissions(
+    provider_id: &str,
+    prompt: &str,
+    model: Option<&str>,
+    cwd: Option<PathBuf>,
+    allow_all_permissions: bool,
+) -> CoreResult<CliSpec> {
     let mut spec = match provider_id {
         "opencode-cli" => {
             let command =
@@ -397,8 +409,10 @@ pub fn run_spec(
         }
         "copilot-cli" => {
             // `-p` runs one prompt non-interactively; JSONL keeps stdout parseable and
-            // `--silent` drops the progress banner. Tool approvals cannot be answered in
-            // this mode, so the shadow worktree runs with tools pre-authorized.
+            // `--silent` drops the progress banner. In this mode nobody can approve a
+            // request, so the shadow worktree runs pre-authorized unless the user turned
+            // the blanket approval off — then the run goes through ACP, where Vektoris
+            // answers each request in their place.
             let command =
                 std::env::var("VEKTORIS_COPILOT_BIN").unwrap_or_else(|_| "copilot".into());
             let mut spec = CliSpec::new("copilot-cli", command)
@@ -407,12 +421,14 @@ pub fn run_spec(
             if let Some(model) = model.filter(|value| !value.trim().is_empty()) {
                 spec = spec.arg("--model").arg(model);
             }
-            spec.arg("--silent")
-                .arg("--allow-all-tools")
-                // No human is watching, so clarifying questions would stall the run.
-                .arg("--no-ask-user")
-                .arg("-p")
-                .arg(prompt)
+            spec = spec.arg("--silent").arg("--allow-all");
+            if allow_all_permissions {
+                spec = spec.arg("--no-ask-user").arg("-p").arg(prompt);
+            } else {
+                // ACP keeps a machine-readable channel open for permission requests.
+                spec = spec.arg("--acp");
+            }
+            spec
         }
         other => {
             return Err(CoreError::Cli(format!(
@@ -574,6 +590,12 @@ pub fn workspace_access_dirs(workspace_root: &Path, worktree: &Path) -> Vec<Path
     }
     add(home_dir().unwrap_or_default());
     dirs
+}
+
+/// Whether this CLI run talks to Vektoris instead of running on its own: the
+/// spec then holds the arguments of a conversation, not of one prompt.
+pub fn asks_before_acting(provider_id: &str) -> bool {
+    provider_id == "copilot-cli"
 }
 
 /// Whether the CLI treats `--add-dir` as an allowlist, in which case the
@@ -898,7 +920,7 @@ mod tests {
                 "--model",
                 "gpt-5.3-codex",
                 "--silent",
-                "--allow-all-tools",
+                "--allow-all",
                 "--no-ask-user",
                 "-p",
                 "fix it"
@@ -906,6 +928,37 @@ mod tests {
         );
 
         assert!(run_spec("groq", "x", None, None).is_err());
+    }
+
+    #[test]
+    fn keeps_every_permission_in_front_of_the_user_on_demand() {
+        // With the blanket approval off, the run has to talk back: ACP is the
+        // channel where a permission request can be answered.
+        let manual = run_spec_with_permissions(
+            "copilot-cli",
+            "fix it",
+            None,
+            Some(PathBuf::from("/tmp")),
+            false,
+        )
+        .expect("copilot");
+        assert_eq!(
+            manual.args,
+            vec![
+                "--output-format",
+                "json",
+                "--silent",
+                "--allow-all",
+                "--acp"
+            ]
+        );
+        assert!(!manual.args.contains(&"--no-ask-user".to_string()));
+        assert_eq!(manual.cwd, Some(PathBuf::from("/tmp")));
+
+        // The other agents ignore the switch: they have no such conversation.
+        let codex =
+            run_spec_with_permissions("codex-cli", "fix it", None, None, false).expect("codex");
+        assert_eq!(codex.args, vec!["exec", "--json", "fix it"]);
     }
 
     #[test]

@@ -247,6 +247,7 @@ export function SettingsDrawer({
   const [preferences, setPreferences] = useState<AppPreferences>({
     learnPreferences: true,
     commitCoAuthors: true,
+    allowAllPermissions: true,
   });
 
   const updateLabel = describeUpdate(update, checkingUpdate);
@@ -622,14 +623,48 @@ export function SettingsDrawer({
                 <section className="drawer-section">
                   <div className="runtime-card project-permission-card">
                     <div>
+                      <strong>Permissões da IA</strong>
+                      <span className="mono chain-meta">
+                        {preferences.allowAllPermissions
+                          ? 'liberado: a IA age sem pedir'
+                          : 'você autoriza cada pedido'}
+                      </span>
+                      <span className="drawer-copy">
+                        Ligado, o agente edita arquivos, roda comandos e abre sites sem parar para
+                        perguntar — é o que faz uma tarefa longa terminar sozinha.
+                      </span>
+                      <label className="context-switch">
+                        <input
+                          type="checkbox"
+                          checked={preferences.allowAllPermissions}
+                          onChange={(event) =>
+                            void savePreferences({ allowAllPermissions: event.target.checked })
+                          }
+                        />
+                        <span>
+                          Deixar a IA agir sem pedir permissão (recomendado)
+                          {preferences.allowAllPermissions
+                            ? ''
+                            : ' — desligado, cada pedido espera por você'}
+                        </span>
+                      </label>
+                      <span className="drawer-copy">
+                        Desligado, cada pedido do agente (rodar um comando, editar um arquivo)
+                        aparece na janela e no celular pareado com o comando exato, e o agente
+                        espera o seu sim. Sem resposta em 2 minutos, o pedido é recusado e a IA
+                        continua sem ele — por isso a permissão fica ligada por padrão.
+                      </span>
+                    </div>
+                  </div>
+                  <div className="runtime-card project-permission-card">
+                    <div>
                       <strong>Comandos no computador</strong>
                       <span className="mono chain-meta">quem autoriza é você, a cada pedido</span>
                       <span className="drawer-copy">
                         A IA pode <strong>pedir</strong> para rodar um dos comandos abaixo no
-                        projeto aberto. Nada roda sozinho: cada pedido aparece na sua tela e no
-                        celular pareado com o comando exato, e só executa com um sim. Recusado, a IA
-                        continua só com os arquivos do projeto. Não existe shell livre — é esta
-                        lista fechada.
+                        projeto aberto. Cada pedido aparece na sua tela e no celular pareado com o
+                        comando exato, e só executa com um sim. Recusado, a IA continua só com os
+                        arquivos do projeto. Não existe shell livre — é esta lista fechada.
                       </span>
                     </div>
                   </div>
@@ -756,9 +791,10 @@ export function SettingsDrawer({
                   <div className="runtime-note">
                     <span className="mono eyebrow">COMO O PEDIDO CHEGA</span>
                     <p className="drawer-copy">
-                      Na janela, o campo de prompt vira a pergunta: escreva “s” para autorizar ou
-                      qualquer outra coisa para recusar. No celular pareado surge um cartão com
-                      Autorizar e Recusar. Se ninguém responder em 2 minutos, o comando não roda.
+                      Na janela surge o pedido com o comando exato e os botões Autorizar e
+                      Recusar; o campo de prompt também responde: “s” autoriza, qualquer outra
+                      coisa recusa. No celular pareado o mesmo cartão aparece. Se ninguém
+                      responder em 2 minutos, o comando não roda.
                     </p>
                   </div>
                 </section>

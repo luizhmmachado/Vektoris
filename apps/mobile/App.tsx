@@ -1577,11 +1577,11 @@ export default function App() {
       </View>
       {pendingCommand ? (
         <View style={[styles.card, styles.commandCard]}>
-          <Text style={styles.section}>Autorizar comando no desktop?</Text>
+          <Text style={styles.section}>Liberar esta ação para a IA?</Text>
           <Text style={styles.text}>{pendingCommand.description}</Text>
           <Text style={styles.muted}>
-            Isto roda no computador com o Vektoris aberto, no projeto aberto. Só autorize se foi
-            você quem pediu — a IA não pode rodar nada sem este sim.
+            Isto acontece no computador com o Vektoris aberto, no projeto aberto. Só autorize se
+            estiver acompanhando o trabalho — a IA não faz nada sem este sim.
           </Text>
           <View style={styles.patchActions}>
             <Pressable

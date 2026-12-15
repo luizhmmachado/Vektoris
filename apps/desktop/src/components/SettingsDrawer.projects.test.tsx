@@ -15,6 +15,7 @@ vi.mock('../lib/api', () => ({
 }));
 
 import { SettingsDrawer, type SettingsDrawerProps } from './SettingsDrawer';
+import type { AppPreferences, McpSnapshot } from '../lib/types';
 
 function props(): SettingsDrawerProps {
   return {
@@ -38,7 +39,7 @@ function props(): SettingsDrawerProps {
     usageRefreshing: false,
     onRefreshUsage: vi.fn(),
     usageRows: [],
-    preferences: { learnPreferences: true, commitCoAuthors: true },
+    preferences: { learnPreferences: true, commitCoAuthors: true, allowAllPermissions: true },
   };
 }
 
@@ -96,5 +97,58 @@ describe('SettingsDrawer project permission', () => {
     await act(async () => restrict?.click());
     expect(savePreferences).toHaveBeenCalledWith(false);
     expect(container.querySelector('.risk-dialog')).toBeNull();
+  });
+});
+
+// Whether the AI asks before acting is a preference like any other: it loads from
+// what was saved and is written back the moment the switch moves.
+describe('SettingsDrawer agent permissions', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  const loadApp = vi.fn(async () => ({
+    learnPreferences: true,
+    commitCoAuthors: true,
+    allowAllPermissions: true,
+  }));
+  const saveApp = vi.fn(async (input: AppPreferences) => input);
+
+  beforeEach(async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    loadApp.mockClear();
+    saveApp.mockClear();
+    const api = await import('../lib/api');
+    api.api.appPreferences = loadApp;
+    api.api.saveAppPreferences = saveApp;
+    // The tab also reads the commands and MCP servers; the switch does not care.
+    api.api.commandTools = vi.fn(async () => []);
+    api.api.mcpServers = vi.fn(async (): Promise<McpSnapshot> => ({
+      servers: [],
+      tools: [],
+      projectFile: '',
+    }));
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  it('starts with the AI allowed to act, so nothing stalls waiting for an answer', async () => {
+    await act(async () => root.render(<SettingsDrawer {...props()} tab="computer" />));
+    const toggle = container.querySelector('.context-switch input') as HTMLInputElement | null;
+    expect(toggle).not.toBeNull();
+    expect(toggle?.checked).toBe(true);
+    expect(container.textContent).toContain('liberado: a IA age sem pedir');
+  });
+
+  it('hands every request to the user once the switch is off', async () => {
+    await act(async () => root.render(<SettingsDrawer {...props()} tab="computer" />));
+    const toggle = container.querySelector('.context-switch input') as HTMLInputElement;
+    await act(async () => toggle.click());
+    expect(saveApp).toHaveBeenCalledWith(expect.objectContaining({ allowAllPermissions: false }));
+    expect(container.textContent).toContain('você autoriza cada pedido');
   });
 });

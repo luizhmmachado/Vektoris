@@ -12,6 +12,9 @@ interface CommandBarProps {
   onCancel: () => void;
   /** Replaces the default prompt hint, e.g. while a command waits for an answer. */
   placeholder?: string;
+  /** A permission request waiting for this window: answered right here. */
+  request?: { description: string } | null;
+  onDecide?: (approved: boolean) => void;
 }
 
 function sessionLabel(sessionId: string): string {
@@ -31,6 +34,8 @@ export function CommandBar({
   onSend,
   onCancel,
   placeholder,
+  request,
+  onDecide,
 }: CommandBarProps) {
   const handleChange = (event: ChangeEvent<HTMLInputElement>) => onChange(event.target.value);
 
@@ -43,9 +48,28 @@ export function CommandBar({
       }}
     >
       <div className="prompt-heading">
-        <h2>Enviar outro prompt</h2>
+        <h2>{request ? 'A IA pediu permissão' : 'Enviar outro prompt'}</h2>
         <span className="prompt-session">Sessão {sessionLabel(sessionId)}</span>
       </div>
+
+      {request ? (
+        <div className="prompt-request" role="alert">
+          <span className="mono eyebrow">O AGENTE QUER USAR ESTA FERRAMENTA</span>
+          <pre className="mono prompt-request-detail">{request.description}</pre>
+          <span className="prompt-request-actions">
+            <button
+              type="button"
+              className="mini-button is-danger"
+              onClick={() => onDecide?.(false)}
+            >
+              Recusar
+            </button>
+            <button type="button" className="mini-button" onClick={() => onDecide?.(true)}>
+              Autorizar
+            </button>
+          </span>
+        </div>
+      ) : null}
 
       <div className="prompt-field">
         <span className="prompt-glyph" aria-hidden="true">

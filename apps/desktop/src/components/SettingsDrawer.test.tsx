@@ -104,7 +104,7 @@ function render(
       vaultPath={extras.vaultPath}
       backupPath={extras.backupPath}
       usageRows={extras.usageRows ?? []}
-      preferences={{ learnPreferences: true, commitCoAuthors: true }}
+      preferences={{ learnPreferences: true, commitCoAuthors: true, allowAllPermissions: true }}
     />,
   );
 }

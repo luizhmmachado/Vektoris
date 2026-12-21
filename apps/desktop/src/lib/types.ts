@@ -356,6 +356,8 @@ export interface UpdateCheck {
   version?: string | null;
   notes?: string | null;
   publishedAt?: string | null;
+  /** Set when the endpoint could not be reached or returned a bad manifest. */
+  error?: string | null;
 }
 
 /** A Model Context Protocol server the user added. */

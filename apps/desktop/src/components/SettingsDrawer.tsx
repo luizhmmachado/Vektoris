@@ -162,11 +162,14 @@ export function remainingTone(usage?: ProviderUsage): 'ok' | 'warn' | 'low' {
 
 /** Short, calm wording: the drawer is not the place to explain an updater. */
 export function describeUpdate(update: UpdateCheck | null, checking: boolean): string {
-  if (!update) return checking ? 'verificando…' : 'sem informação de atualização';
-  if (!update.configured) return `versão ${update.currentVersion} · build de desenvolvimento`;
+  if (checking) return 'verificando…';
+  if (!update) return 'sem informação de atualização';
+  if (update.error) return `versão ${update.currentVersion} · ${update.error}`;
   if (update.available) {
-    return `versão ${update.currentVersion} · ${update.version ?? 'nova versão'} disponível`;
+    const installable = update.configured ? '' : ' · instalação manual neste build';
+    return `versão ${update.currentVersion} · ${update.version ?? 'nova versão'} disponível${installable}`;
   }
+  if (!update.configured) return `versão ${update.currentVersion} · build de desenvolvimento`;
   return `versão ${update.currentVersion} · atualizado`;
 }
 

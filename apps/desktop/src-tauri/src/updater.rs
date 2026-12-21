@@ -28,64 +28,63 @@ pub struct UpdateCheck {
     pub version: Option<String>,
     pub notes: Option<String>,
     pub published_at: Option<String>,
+    /// Set when the endpoint could not be reached or answered with a bad manifest.
+    pub error: Option<String>,
 }
 
-fn offline(current: String) -> UpdateCheck {
+fn unavailable(current: String, configured: bool, error: Option<String>) -> UpdateCheck {
     UpdateCheck {
         current_version: current,
-        configured: false,
+        configured,
         available: false,
         version: None,
         notes: None,
         published_at: None,
+        error,
     }
 }
 
-/// Asks the update endpoint once. A failure is not an error for the user: no
-/// endpoint, no network or a malformed manifest all mean "nothing to install".
+/// Asks the update endpoint once. The check runs even on keyless builds so the
+/// card can still report what the endpoint advertises; `configured` tells the
+/// UI that this build cannot install it. An unreachable endpoint answers with
+/// `error` instead of pretending the app is up to date.
 #[tauri::command(rename_all = "camelCase")]
 pub async fn check_for_update(app: AppHandle) -> Result<UpdateCheck, String> {
     let current = app.package_info().version.to_string();
-    // Reporting an update this build cannot verify would only offer the user a
-    // download that fails at the last step, so a keyless build says so instead.
-    if public_key().is_none() {
-        return Ok(offline(current));
-    }
+    let configured = public_key().is_some();
     let updater = match app.updater() {
         Ok(updater) => updater,
         // Only reachable when `plugins.updater` is missing from the config.
-        Err(_) => return Ok(offline(current)),
+        Err(err) => {
+            eprintln!("[updater] updater unavailable: {err}");
+            return Ok(unavailable(
+                current,
+                configured,
+                Some("não foi possível verificar agora".to_string()),
+            ));
+        }
     };
     let update = match updater.check().await {
         Ok(update) => update,
         Err(err) => {
             eprintln!("[updater] check failed: {err}");
-            return Ok(UpdateCheck {
-                current_version: current,
-                configured: true,
-                available: false,
-                version: None,
-                notes: None,
-                published_at: None,
-            });
+            return Ok(unavailable(
+                current,
+                configured,
+                Some("não foi possível verificar agora".to_string()),
+            ));
         }
     };
     Ok(match update {
         Some(update) => UpdateCheck {
             current_version: current,
-            configured: true,
+            configured,
             available: true,
             version: Some(update.version.clone()),
             notes: update.body.clone(),
             published_at: update.date.map(|date| date.to_string()),
+            error: None,
         },
-        None => UpdateCheck {
-            current_version: current,
-            configured: true,
-            available: false,
-            version: None,
-            notes: None,
-            published_at: None,
-        },
+        None => unavailable(current, configured, None),
     })
 }

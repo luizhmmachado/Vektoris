@@ -470,6 +470,28 @@ export const api = {
       : previewMode()
         ? previewNull()
         : desktopOnly(),
+  startFreeAiDeviceFlow: () =>
+    isTauri()
+      ? invoke<{
+          flowId: string;
+          userCode: string;
+          verificationUriComplete: string;
+          interval: number;
+          expiresIn: number;
+        }>('start_freeai_device_flow')
+      : desktopOnly(),
+  pollFreeAiDeviceFlow: (flowId: string) =>
+    isTauri()
+      ? invoke<{
+          status: 'pending' | 'connected';
+          intervalSeconds?: number;
+          credentials?: CredentialStatus[];
+        }>('poll_freeai_device_flow', { flowId })
+      : desktopOnly(),
+  cancelFreeAiDeviceFlow: (flowId: string) =>
+    isTauri()
+      ? invoke<boolean>('cancel_freeai_device_flow', { flowId })
+      : desktopOnly(),
 };
 
 export async function onTimeline(handler: (entry: TimelineEntry) => void): Promise<UnlistenFn> {

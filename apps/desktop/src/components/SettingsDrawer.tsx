@@ -621,7 +621,7 @@ export function SettingsDrawer({
           message: 'FreeAI conectado e testado com sucesso.',
         });
         setSecrets((current) => ({ ...current, freeai: '' }));
-        onCredentialsUpdated?.(result.credentials);
+        onCredentialsUpdated?.(result.credentials ?? []);
         return;
       }
       scheduleFreeAiPoll(run, result.intervalSeconds ?? 5, expiresAt);

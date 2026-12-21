@@ -115,4 +115,73 @@ describe('SettingsDrawer mount', () => {
     expect(onSaveChain).toHaveBeenCalledTimes(1);
     expect(onSaveChain.mock.calls[0]?.[0].entries[0].providerId).toBe('opencode-cli');
   });
+
+  it('connects FreeAI through the browser device flow and shows the approval code', async () => {
+    const apiModule = await import('../lib/api');
+    const freeai: ProviderPreset = {
+      ...provider,
+      id: 'freeai',
+      displayName: 'FreeAI Router',
+      baseUrl: 'https://www.freeai.com/api/v1',
+      defaultModel: 'auto/coding:free',
+      envVars: ['FREEAI_API_KEY'],
+      docsUrl: 'https://www.freeai.com/docs',
+      models: ['auto/coding:free', 'auto/chat:free'],
+    };
+    const start = vi.spyOn(apiModule.api, 'startFreeAiDeviceFlow').mockResolvedValue({
+      flowId: 'flow-1',
+      userCode: 'A-ABCD-EFGH',
+      verificationUriComplete: 'https://www.freeai.com/cli/authorize?code=A-ABCD-EFGH',
+      interval: 5,
+      expiresIn: 600,
+    });
+    const poll = vi.spyOn(apiModule.api, 'pollFreeAiDeviceFlow').mockResolvedValue({
+      status: 'connected',
+      credentials: [{ providerId: 'freeai', configured: true, storage: 'keyring' }],
+    });
+    const cancel = vi.spyOn(apiModule.api, 'cancelFreeAiDeviceFlow').mockResolvedValue(true);
+    const open = vi.spyOn(apiModule.api, 'openExternal').mockResolvedValue(undefined);
+    const updated = vi.fn();
+
+    vi.useFakeTimers();
+    try {
+      await act(async () =>
+        root.render(
+          <SettingsDrawer
+            {...props(true, {
+              tab: 'credentials',
+              providers: [freeai],
+              freeCloudIds: ['freeai'],
+              onCredentialsUpdated: updated,
+            })}
+          />,
+        ),
+      );
+      const connect = [...container.querySelectorAll('button')].find((button) =>
+        button.textContent?.includes('Conectar FreeAI'),
+      );
+      expect(connect).not.toBeUndefined();
+      await act(async () => {
+        connect?.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(start).toHaveBeenCalled();
+      expect(container.textContent).toContain('A-ABCD-EFGH');
+      expect(open).toHaveBeenCalledWith('https://www.freeai.com/cli/authorize?code=A-ABCD-EFGH');
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(poll).toHaveBeenCalledWith('flow-1');
+      expect(updated).toHaveBeenCalledWith([
+        { providerId: 'freeai', configured: true, storage: 'keyring' },
+      ]);
+      expect(container.textContent).toContain('FreeAI conectado e testado com sucesso.');
+      expect(cancel).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

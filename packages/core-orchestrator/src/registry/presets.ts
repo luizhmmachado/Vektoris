@@ -81,6 +81,26 @@ export const TIER_1_PRESETS: readonly ProviderPreset[] = [
     },
   },
   {
+    id: 'freeai',
+    displayName: 'FreeAI Router',
+    kind: 'cloud',
+    tier: 1,
+    transport: 'openai-compatible',
+    baseUrl: 'https://www.freeai.com/api/v1',
+    defaultModel: 'auto/coding:free',
+    envVars: ['FREEAI_API_KEY'],
+    requiresApiKey: true,
+    capabilities: OPENAI_COMPATIBLE_FREE_CAPS,
+    freeTier: {
+      available: true,
+      notes:
+        'Rotas automáticas gratuitas para código, chat e raciocínio, sem cartão. Use o token criado em Settings → API ou conecte pelo navegador em Credenciais.',
+      requiresCard: false,
+    },
+    models: ['auto/coding:free', 'auto/chat:free', 'auto/reasoning:free'],
+    docsUrl: 'https://www.freeai.com/docs',
+  },
+  {
     id: 'github-models',
     displayName: 'GitHub Models',
     kind: 'cloud',
@@ -527,7 +547,7 @@ export const PAID_PRESETS: readonly ProviderPreset[] = [
 ];
 
 /**
- * Curated cloud free-tier routes, including DeepAI Code and the original eleven.
+ * Curated cloud free-tier routes, including DeepAI Code, FreeAI and the original eleven.
  */
 export const FREE_CLOUD_PRESETS: readonly ProviderPreset[] = [...TIER_1_PRESETS, ...TIER_2_PRESETS];
 

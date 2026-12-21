@@ -17,7 +17,7 @@ Approve/Deny review.
 | ------------------------------------------------------------------------- | ------ |
 | pnpm + Turborepo monorepo, strict TypeScript                              | Done   |
 | `packages/shared-protocol` (Zod schemas + transport contracts)            | Done   |
-| 12 curated cloud free-tier provider presets                               | Done   |
+| 13 curated cloud free-tier provider presets                               | Done   |
 | OpenAI-compatible adapter with HTTP 429/402/503/504 classification        | Done   |
 | Dynamic OpenRouter `:free` model discovery (`pricing.prompt === "0"`)     | Done   |
 | Embedded CLI for OpenCode, Codex and Copilot (OAuth seats)                | Done   |
@@ -145,7 +145,8 @@ directory is a git repository; otherwise use **Open workspace**.
 1. Open **Gerenciar IAs → Guia** (it opens automatically until a key is configured). It has
    a three-step tutorial, a direct link to the key page of every built-in provider, free-tier
    notes, DeepAI model suggestions, and Claude/OpenAI examples that prefill the custom-provider
-   form. Cloudflare asks for the Account ID together with the API token.
+   form. Cloudflare asks for the Account ID together with the API token. FreeAI can be
+   connected with an API token or through its browser device flow in **Credenciais**.
 2. Save each key in **Settings → Credentials**, then enable and reorder the ready providers
    in **Cadeia de IAs**. OpenCode, Codex and Copilot use their own OAuth login from **Runtime**
    instead of an API key. DeepAI keys are stored the same way and sent only by the native Rust
@@ -237,7 +238,7 @@ pnpm providers:export   # writes apps/desktop/src-tauri/resources/providers.json
 ```
 
 The file is embedded into the Rust binary with `include_str!`, so the shell and the
-orchestrator always expose the same 12 free cloud routes and the same CLI definitions.
+orchestrator always expose the same 13 free cloud routes and the same CLI definitions.
 
 Every preset ships a curated `models` list, so the chain tab shows the same clickable
 model options for all providers, not only DeepAI Code. The text field stays available for
@@ -400,11 +401,12 @@ phone to the desktop.
 
 ## Provider pool
 
-Twelve curated cloud free-tier routes are shipped:
+Thirteen curated cloud free-tier routes are shipped:
 
 | Tier | Provider                | Default model                         | Credential                                       |
 | ---- | ----------------------- | ------------------------------------- | ------------------------------------------------ |
 | 1    | OpenRouter Free Router  | `openrouter/free`                     | `OPENROUTER_API_KEY`                             |
+| 1    | FreeAI Router           | `auto/coding:free`                    | `FREEAI_API_KEY`                             |
 | 1    | GitHub Models           | `gpt-4o-mini`                         | `GITHUB_MODELS_TOKEN` / `GITHUB_TOKEN`           |
 | 1    | Hugging Face Serverless | `Qwen/Qwen2.5-Coder-32B-Instruct`     | `HF_TOKEN`                                       |
 | 2    | DeepAI Code             | `glm-5.3-flash`                       | `DEEPAI_API_KEY`                                 |
@@ -423,7 +425,10 @@ free `glm-5.3-flash`, `deepseek-v4.1-flash`, `claude-haiku-5-5`, `qwen-3.8-flash
 `claude-opus-5-5`. Model IDs autocomplete in **Cadeia de IAs** and can be overridden per
 entry.
 
-Optional extras (not counted in the twelve): SambaNova and Together AI free-credit pools.
+FreeAI Router also supports a browser device flow that stores the `fai_...` token in the
+local credentials vault, and accepts the same token manually as `FREEAI_API_KEY`.
+
+Optional extras (not counted in the thirteen): SambaNova and Together AI free-credit pools.
 
 Tier 3 adds the embedded CLIs and local/paid targets:
 
@@ -447,7 +452,7 @@ Override the lookup with `VEKTORIS_OPENCODE_BIN` / `VEKTORIS_CODEX_BIN` /
 Default priority chain:
 
 ```text
-OpenRouter → DeepAI Code → Google AI Studio → Cerebras → Groq → GitHub Models
+OpenRouter → FreeAI Router → DeepAI Code → Google AI Studio → Cerebras → Groq → GitHub Models
 → OpenCode CLI → Codex CLI → GitHub Copilot CLI → NVIDIA NIM → Mistral
 → Cloudflare Workers AI → Paid OpenAI → Ollama
 ```

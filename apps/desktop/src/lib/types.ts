@@ -103,6 +103,18 @@ export interface CredentialStatus {
   storage: CredentialStorage;
 }
 
+export interface FreeAiDeviceStart {
+  flowId: string;
+  userCode: string;
+  verificationUriComplete: string;
+  interval: number;
+  expiresIn: number;
+}
+
+export type FreeAiDevicePollResult =
+  | { status: 'pending'; intervalSeconds?: number }
+  | { status: 'connected'; credentials: CredentialStatus[] };
+
 export interface TaskView {
   id: string;
   goal: string;

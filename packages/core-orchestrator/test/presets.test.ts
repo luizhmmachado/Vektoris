@@ -13,6 +13,7 @@ import {
 
 const EXPECTED_FREE_CLOUD_IDS = [
   'openrouter',
+  'freeai',
   'github-models',
   'huggingface',
   'deepai',
@@ -27,9 +28,9 @@ const EXPECTED_FREE_CLOUD_IDS = [
 ];
 
 describe('curated provider presets', () => {
-  it('ships the curated cloud free-tier presets including DeepAI', () => {
+  it('ships the curated cloud free-tier presets including DeepAI and FreeAI', () => {
     expect(FREE_CLOUD_PRESETS.map((preset) => preset.id)).toEqual(EXPECTED_FREE_CLOUD_IDS);
-    expect(FREE_CLOUD_PRESETS).toHaveLength(12);
+    expect(FREE_CLOUD_PRESETS).toHaveLength(13);
 
     for (const preset of FREE_CLOUD_PRESETS) {
       expect(preset.transport).toBe('openai-compatible');
@@ -83,6 +84,20 @@ describe('curated provider presets', () => {
       baseUrl: 'http://localhost:11434/v1',
     });
     expect(getPreset('cloudflare-workers-ai')?.requiresAccountId).toBe(true);
+    expect(getPreset('freeai')).toMatchObject({
+      kind: 'cloud',
+      transport: 'openai-compatible',
+      requiresApiKey: true,
+      baseUrl: 'https://www.freeai.com/api/v1',
+      defaultModel: 'auto/coding:free',
+      envVars: ['FREEAI_API_KEY'],
+      docsUrl: 'https://www.freeai.com/docs',
+    });
+    expect(getPreset('freeai')?.models).toEqual([
+      'auto/coding:free',
+      'auto/chat:free',
+      'auto/reasoning:free',
+    ]);
     expect(getPreset('deepai')).toMatchObject({
       kind: 'cloud',
       transport: 'openai-compatible',
@@ -105,10 +120,10 @@ describe('curated provider presets', () => {
     }
     expect(chain.ids.slice(0, 5)).toEqual([
       'openrouter',
+      'freeai',
       'deepai',
       'google-ai-studio',
       'cerebras',
-      'groq',
     ]);
     expect(chain.ids).toContain('opencode-cli');
     expect(chain.ids).toContain('codex-cli');
@@ -119,8 +134,8 @@ describe('curated provider presets', () => {
   it('exposes tier and free-cloud registry views', () => {
     const registry = new PresetRegistry();
     expect(registry.list()).toHaveLength(ALL_PRESETS.length);
-    expect(registry.freeCloud()).toHaveLength(12);
-    expect(registry.byTier(1)).toHaveLength(3);
+    expect(registry.freeCloud()).toHaveLength(13);
+    expect(registry.byTier(1)).toHaveLength(4);
     expect(registry.byTier(2).length).toBeGreaterThanOrEqual(8);
     expect(registry.cli().map((preset) => preset.id)).toEqual([
       'opencode-cli',
@@ -158,6 +173,11 @@ describe('adapter factory', () => {
       env: { GITHUB_TOKEN: 'gh-token' },
     });
     expect(github.isConfigured()).toBe(true);
+
+    const freeai = createAdapterFromPreset(getPreset('freeai')!, {
+      env: { FREEAI_API_KEY: 'fai_0123456789abcdef0123456789abcdef' },
+    });
+    expect(freeai.isConfigured()).toBe(true);
   });
 
   it('builds local Ollama without an API key', () => {

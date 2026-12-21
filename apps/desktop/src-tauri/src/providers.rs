@@ -68,10 +68,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn catalog_contains_the_twelve_free_cloud_presets() {
-        assert_eq!(catalog().free_cloud_ids.len(), 12);
-        // DeepAI was appended to the shipped chain; the free picks stayed at twelve.
-        assert_eq!(catalog().default_chain.len(), 14);
+    fn catalog_contains_the_thirteen_free_cloud_presets() {
+        assert_eq!(catalog().free_cloud_ids.len(), 13);
+        // FreeAI and DeepAI joined the free cloud presets and the shipped chain.
+        assert_eq!(catalog().default_chain.len(), 15);
+        assert!(provider_exists("freeai"));
         assert!(provider_exists("deepai"));
         assert!(provider_exists("openrouter"));
         assert!(provider_requires_api_key("groq"));

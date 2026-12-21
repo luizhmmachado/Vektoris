@@ -1196,6 +1196,9 @@ export function App() {
               onSaveChain={handleSaveChain}
               onSaveCredential={handleSaveCredential}
               onDeleteCredential={handleDeleteCredential}
+              onCredentialsUpdated={(next) =>
+                setPayload((current) => (current ? { ...current, credentials: next } : current))
+              }
               onStartAuth={handleStartAuth}
               onSaveCustomProvider={(input) =>
                 void runAction(async () => setPayload(await api.saveCustomProvider(input)))

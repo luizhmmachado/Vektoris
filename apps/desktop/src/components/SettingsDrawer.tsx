@@ -95,6 +95,7 @@ export interface SettingsDrawerProps {
   onSaveChain: (chain: ChainConfig) => void;
   onSaveCredential: (providerId: string, secret: string) => void;
   onDeleteCredential: (providerId: string) => void;
+  onCredentialsUpdated?: (credentials: CredentialStatus[]) => void;
   onStartAuth: (providerId: string) => void;
   onSaveCustomProvider: (input: {
     id?: string;
@@ -179,6 +180,25 @@ const TIER_LABEL: Record<number, string> = {
   3: 'Tier 3 · local / CLI',
 };
 
+type FreeAiConnectState =
+  | { phase: 'starting' }
+  | {
+      phase: 'waiting';
+      flowId: string;
+      userCode: string;
+      verificationUriComplete: string;
+      expiresAt: number;
+      message: string;
+    }
+  | { phase: 'connected'; message: string }
+  | { phase: 'error'; message: string };
+
+interface FreeAiRun {
+  flowId: string;
+  timer: number | null;
+  cancelled: boolean;
+}
+
 export function SettingsDrawer({
   open,
   tab,
@@ -195,6 +215,7 @@ export function SettingsDrawer({
   onSaveChain,
   onSaveCredential,
   onDeleteCredential,
+  onCredentialsUpdated,
   onStartAuth,
   onSaveCustomProvider,
   onDeleteCustomProvider,
@@ -221,6 +242,9 @@ export function SettingsDrawer({
   const [draft, setDraft] = useState<ChainConfig>(chain);
   const [secrets, setSecrets] = useState<Record<string, string>>({});
   const [accountIds, setAccountIds] = useState<Record<string, string>>({});
+  const [freeAiConnect, setFreeAiConnect] = useState<FreeAiConnectState | null>(null);
+  const freeAiRunRef = useRef<FreeAiRun | null>(null);
+  const freeAiGenerationRef = useRef(0);
   const [custom, setCustom] = useState({
     displayName: '',
     providerType: 'openai-compatible',
@@ -321,12 +345,35 @@ export function SettingsDrawer({
 
   useEffect(() => {
     if (!open) {
+      freeAiGenerationRef.current += 1;
+      const run = freeAiRunRef.current;
+      if (run) {
+        run.cancelled = true;
+        if (run.timer !== null) window.clearTimeout(run.timer);
+        void api.cancelFreeAiDeviceFlow(run.flowId).catch(() => undefined);
+        freeAiRunRef.current = null;
+      }
+      setFreeAiConnect(null);
       setSecrets({});
       setAccountIds({});
       setLinkNotice(null);
       setCustomNotice(null);
     }
   }, [open]);
+
+  useEffect(
+    () => () => {
+      freeAiGenerationRef.current += 1;
+      const run = freeAiRunRef.current;
+      if (run) {
+        run.cancelled = true;
+        if (run.timer !== null) window.clearTimeout(run.timer);
+        void api.cancelFreeAiDeviceFlow(run.flowId).catch(() => undefined);
+        freeAiRunRef.current = null;
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     setLinkNotice(null);
@@ -537,6 +584,86 @@ export function SettingsDrawer({
       } catch {
         setLinkNotice(`Copie este link manualmente: ${url}`);
       }
+    }
+  };
+
+  const stopFreeAiRun = (cancelServer: boolean, clearState = true) => {
+    freeAiGenerationRef.current += 1;
+    const run = freeAiRunRef.current;
+    if (run) {
+      run.cancelled = true;
+      if (run.timer !== null) window.clearTimeout(run.timer);
+      if (cancelServer) void api.cancelFreeAiDeviceFlow(run.flowId).catch(() => undefined);
+      freeAiRunRef.current = null;
+    }
+    if (clearState) setFreeAiConnect(null);
+  };
+
+  function scheduleFreeAiPoll(run: FreeAiRun, intervalSeconds: number, expiresAt: number) {
+    if (run.cancelled) return;
+    const delay = Math.max(1, Math.min(60, intervalSeconds)) * 1000;
+    run.timer = window.setTimeout(() => {
+      run.timer = null;
+      void pollFreeAiRun(run, expiresAt);
+    }, delay);
+  }
+
+  async function pollFreeAiRun(run: FreeAiRun, expiresAt: number) {
+    if (run.cancelled) return;
+    try {
+      const result = await api.pollFreeAiDeviceFlow(run.flowId);
+      if (run.cancelled) return;
+      if (result.status === 'connected') {
+        run.cancelled = true;
+        if (freeAiRunRef.current === run) freeAiRunRef.current = null;
+        setFreeAiConnect({
+          phase: 'connected',
+          message: 'FreeAI conectado e testado com sucesso.',
+        });
+        setSecrets((current) => ({ ...current, freeai: '' }));
+        onCredentialsUpdated?.(result.credentials);
+        return;
+      }
+      scheduleFreeAiPoll(run, result.intervalSeconds ?? 5, expiresAt);
+    } catch (cause) {
+      if (run.cancelled) return;
+      if (freeAiRunRef.current === run) freeAiRunRef.current = null;
+      setFreeAiConnect({
+        phase: 'error',
+        message: cause instanceof Error ? cause.message : String(cause),
+      });
+    }
+  }
+
+  const startFreeAiConnection = async () => {
+    stopFreeAiRun(true);
+    const generation = freeAiGenerationRef.current;
+    setFreeAiConnect({ phase: 'starting' });
+    try {
+      const start = await api.startFreeAiDeviceFlow();
+      if (generation !== freeAiGenerationRef.current) {
+        void api.cancelFreeAiDeviceFlow(start.flowId).catch(() => undefined);
+        return;
+      }
+      const run: FreeAiRun = { flowId: start.flowId, timer: null, cancelled: false };
+      freeAiRunRef.current = run;
+      const expiresAt = Date.now() + start.expiresIn * 1000;
+      setFreeAiConnect({
+        phase: 'waiting',
+        flowId: start.flowId,
+        userCode: start.userCode,
+        verificationUriComplete: start.verificationUriComplete,
+        expiresAt,
+        message: 'Aguardando aprovação no navegador…',
+      });
+      void api.openExternal(start.verificationUriComplete).catch(() => undefined);
+      scheduleFreeAiPoll(run, start.interval, expiresAt);
+    } catch (cause) {
+      freeAiRunRef.current = null;
+      setFreeAiConnect({
+        phase: 'error',
+        message: cause instanceof Error ? cause.message : String(cause),
+      });
     }
   };
 
@@ -1615,6 +1742,73 @@ export function SettingsDrawer({
                                 <span className="guide-warning mono">
                                   Necessário junto com o token
                                 </span>
+                              </div>
+                            ) : null}
+                            {provider.id === 'freeai' ? (
+                              <div className="freeai-connect">
+                                <div className="freeai-connect-head">
+                                  <div>
+                                    <strong>Conectar pelo navegador</strong>
+                                    <span className="mono chain-meta">
+                                      Aprova a conta FreeAI sem copiar o token manualmente.
+                                    </span>
+                                  </div>
+                                  {freeAiConnect?.phase === 'starting' ||
+                                  freeAiConnect?.phase === 'waiting' ? (
+                                    <button
+                                      type="button"
+                                      className="mini-button"
+                                      onClick={() => stopFreeAiRun(true)}
+                                    >
+                                      Cancelar
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      className="mini-button mini-approve"
+                                      disabled={busy}
+                                      onClick={() => void startFreeAiConnection()}
+                                    >
+                                      {configured ? 'Reconectar FreeAI' : 'Conectar FreeAI'}
+                                    </button>
+                                  )}
+                                </div>
+                                {freeAiConnect?.phase === 'starting' ? (
+                                  <p className="mono chain-meta">Gerando link de aprovação…</p>
+                                ) : null}
+                                {freeAiConnect?.phase === 'waiting' ? (
+                                  <div className="freeai-pending">
+                                    <p className="drawer-copy">
+                                      Abra a página, entre na sua conta e confirme que o código
+                                      exibido é este:
+                                    </p>
+                                    <div className="oauth-code-row">
+                                      <code>{freeAiConnect.userCode}</code>
+                                      <button
+                                        type="button"
+                                        className="mini-button"
+                                        onClick={() =>
+                                          void openGuideLink(freeAiConnect.verificationUriComplete)
+                                        }
+                                      >
+                                        Abrir página da FreeAI ↗
+                                      </button>
+                                    </div>
+                                    <p className="mono chain-meta" role="status">
+                                      {freeAiConnect.message}
+                                    </p>
+                                  </div>
+                                ) : null}
+                                {freeAiConnect?.phase === 'connected' ? (
+                                  <p className="guide-notice mono" role="status">
+                                    {freeAiConnect.message}
+                                  </p>
+                                ) : null}
+                                {freeAiConnect?.phase === 'error' ? (
+                                  <p className="guide-warning mono" role="alert">
+                                    {freeAiConnect.message}
+                                  </p>
+                                ) : null}
                               </div>
                             ) : null}
                             <div className="credential-form">

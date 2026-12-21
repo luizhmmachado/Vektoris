@@ -69,6 +69,18 @@ const chain: ChainConfig = {
   ],
 };
 
+const freeai: ProviderPreset = {
+  ...groq,
+  id: 'freeai',
+  displayName: 'FreeAI Router',
+  tier: 1,
+  baseUrl: 'https://www.freeai.com/api/v1',
+  defaultModel: 'auto/coding:free',
+  envVars: ['FREEAI_API_KEY'],
+  docsUrl: 'https://www.freeai.com/docs',
+  models: ['auto/coding:free', 'auto/chat:free', 'auto/reasoning:free'],
+};
+
 function render(
   tab: 'guide' | 'credentials' | 'providers' | 'runtime',
   overrides: Partial<ChainConfig> = {},
@@ -78,13 +90,14 @@ function render(
     usageRows?: SettingsDrawerProps['usageRows'];
     vaultPath?: string;
     backupPath?: string;
+    providers?: ProviderPreset[];
   } = {},
 ) {
   return renderToStaticMarkup(
     <SettingsDrawer
       open
       tab={tab}
-      providers={[groq, cloudflare, opencode, cliWithQuota]}
+      providers={extras.providers ?? [groq, cloudflare, opencode, cliWithQuota]}
       freeCloudIds={['groq', 'cloudflare-workers-ai']}
       chain={{ ...chain, ...overrides }}
       credentials={[]}
@@ -230,6 +243,18 @@ describe('SettingsDrawer quota meters', () => {
     const markup = render('credentials');
     expect(markup).not.toContain('restante');
     expect(markup).not.toContain('usage-meter-fill');
+  });
+});
+
+describe('SettingsDrawer FreeAI', () => {
+  it('offers the browser device flow alongside the manual API token field', () => {
+    const markup = render('credentials', {}, { providers: [freeai] });
+    expect(markup).toContain('Conectar FreeAI');
+    expect(markup).toContain('Conectar pelo navegador');
+    expect(markup).toContain('Aprova a conta FreeAI sem copiar o token manualmente.');
+    expect(markup).toContain('FREEAI_API_KEY');
+    expect(markup).toContain('Cole a chave da API');
+    expect(markup).toContain('Settings → API');
   });
 });
 

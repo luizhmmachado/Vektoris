@@ -412,6 +412,8 @@ export const api = {
     isTauri() ? invoke<McpCall>('call_mcp_tool', input) : desktopOnly(),
   commandTools: (): Promise<CommandTool[]> =>
     isTauri() ? invoke<CommandTool[]>('command_tools') : Promise.resolve([]),
+  pendingCommands: (): Promise<PendingCommand[]> =>
+    isTauri() ? invoke<PendingCommand[]>('pending_commands') : Promise.resolve([]),
   executeCommand: (input: {
     tool: string;
     argument?: string | null;
@@ -502,9 +504,9 @@ export async function onCommandRequest(
   handler: (request: { id: string; tool: string; description: string }) => void,
 ): Promise<UnlistenFn> {
   return isTauri()
-    ? listen<{ request: { id: string; tool: string; description: string } }>(
+    ? listen<{ id: string; tool: string; description: string }>(
         EVENTS.commandRequest,
-        ({ payload }) => handler(payload.request),
+        ({ payload }) => handler(payload),
       )
     : () => {};
 }

@@ -1363,6 +1363,53 @@ kbd {
   border-color: var(--border-strong);
 }
 
+.freeai-connect {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.freeai-connect-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.freeai-connect-head strong {
+  display: block;
+  font-size: 11px;
+}
+
+.freeai-connect .chain-meta {
+  display: block;
+  margin-top: 2px;
+  font-size: 10px;
+}
+
+.freeai-pending {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.freeai-pending .drawer-copy {
+  margin: 0;
+}
+
+.freeai-pending .oauth-code-row {
+  margin: 4px 0;
+}
+
+.freeai-pending .oauth-code-row code {
+  font-size: 16px;
+}
+
 .runtime-card {
   display: flex;
   align-items: center;

@@ -136,6 +136,16 @@ const PROVIDER_GUIDES: Record<string, ProviderGuide> = {
     ],
     note: 'Os modelos gratuitos e pagos usam a mesma chave. Comece por glm-5.3-flash ou deepseek-v4.1-flash; para escolher outro, edite o campo de modelo na Cadeia de IAs.',
   },
+  freeai: {
+    keyUrl: 'https://www.freeai.com/settings/api',
+    docsUrl: 'https://www.freeai.com/docs',
+    steps: [
+      'Em Credenciais, clique em Conectar pelo navegador e confira o código exibido antes de aprovar na página da FreeAI.',
+      'Ou abra Settings → API, crie um token (fai_...) e cole no campo de API token do FreeAI.',
+      'O Vektoris testa a conexão, salva o token no cofre local e usa a rota auto/coding:free por padrão.',
+    ],
+    note: 'As rotas automáticas auto/coding:free, auto/chat:free e auto/reasoning:free são gratuitas e escolhem um modelo disponível a cada requisição.',
+  },
   sambanova: {
     keyUrl: 'https://cloud.sambanova.ai/apis',
     docsUrl: 'https://docs.sambanova.ai',

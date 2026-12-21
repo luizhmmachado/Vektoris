@@ -4,6 +4,7 @@
  */
 export const DEFAULT_FALLBACK_CHAIN = [
   'openrouter',
+  'freeai',
   'deepai',
   'google-ai-studio',
   'cerebras',

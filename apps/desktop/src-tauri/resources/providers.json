@@ -1,6 +1,7 @@
 {
   "defaultChain": [
     "openrouter",
+    "freeai",
     "deepai",
     "google-ai-studio",
     "cerebras",
@@ -17,6 +18,7 @@
   ],
   "freeCloudIds": [
     "openrouter",
+    "freeai",
     "github-models",
     "huggingface",
     "deepai",
@@ -61,6 +63,36 @@
         "HTTP-Referer": "https://vektoris.local",
         "X-Title": "Vektoris"
       }
+    },
+    {
+      "id": "freeai",
+      "displayName": "FreeAI Router",
+      "kind": "cloud",
+      "tier": 1,
+      "transport": "openai-compatible",
+      "baseUrl": "https://www.freeai.com/api/v1",
+      "defaultModel": "auto/coding:free",
+      "envVars": [
+        "FREEAI_API_KEY"
+      ],
+      "requiresApiKey": true,
+      "capabilities": {
+        "streaming": true,
+        "tools": true,
+        "structuredOutputs": true,
+        "jsonMode": true
+      },
+      "freeTier": {
+        "available": true,
+        "notes": "Rotas automáticas gratuitas para código, chat e raciocínio, sem cartão. Use o token criado em Settings → API ou conecte pelo navegador em Credenciais.",
+        "requiresCard": false
+      },
+      "models": [
+        "auto/coding:free",
+        "auto/chat:free",
+        "auto/reasoning:free"
+      ],
+      "docsUrl": "https://www.freeai.com/docs"
     },
     {
       "id": "github-models",

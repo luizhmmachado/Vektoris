@@ -6,6 +6,7 @@ mod commands;
 mod consent;
 mod context;
 mod diagnostics;
+mod freeai;
 mod mcp;
 mod providers;
 mod runtime_status;
@@ -95,6 +96,9 @@ pub fn run() {
             runtime_status::provider_usage,
             cloud::cloud_fetch,
             cloud::cancel_cloud_request,
+            freeai::start_freeai_device_flow,
+            freeai::poll_freeai_device_flow,
+            freeai::cancel_freeai_device_flow,
             commands::save_custom_provider,
             commands::delete_custom_provider,
             commands::list_workspace_files,

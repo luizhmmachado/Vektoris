@@ -522,6 +522,7 @@ function providerLabel(providerId: string): string {
     grok: 'Grok',
     kimi: 'Kimi',
     deepseek: 'DeepSeek',
+    freeai: 'FreeAI',
     qwen: 'Qwen',
     mistral: 'Mistral',
     groq: 'Groq',
@@ -2109,23 +2110,21 @@ export default function App() {
         {section === 'settings' ? renderSettings() : null}
         {section === 'providers' ? renderProviders() : null}
       </ScrollView>
-      {canGoBack ? null : (
-        <View style={styles.navBar}>
-          {NAV_ITEMS.map((item) => {
-            const active = navActive(section, item.id);
-            return (
-              <Pressable
-                key={item.id}
-                accessibilityRole="tab"
-                onPress={() => goToSection(item.id)}
-                style={[styles.navItem, active && styles.navItemActive]}
-              >
-                <Text style={[styles.navLabel, active && styles.navLabelActive]}>{item.label}</Text>
-              </Pressable>
-            );
-          })}
-        </View>
-      )}
+      <View style={styles.navBar}>
+        {NAV_ITEMS.map((item) => {
+          const active = navActive(section, item.id);
+          return (
+            <Pressable
+              key={item.id}
+              accessibilityRole="tab"
+              onPress={() => goToSection(item.id)}
+              style={[styles.navItem, active && styles.navItemActive]}
+            >
+              <Text style={[styles.navLabel, active && styles.navLabelActive]}>{item.label}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
       <View style={styles.gestureBar}>
         <View style={styles.gestureKnob} />
       </View>

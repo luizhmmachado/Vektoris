@@ -7030,6 +7030,59 @@ body {
 }
 
 /* A permission request waiting for this window, shown right above the prompt box. */
+.permission-banner {
+  position: fixed;
+  left: 50%;
+  bottom: 44px;
+  z-index: 120;
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  width: min(620px, calc(100vw - 40px));
+  padding: 12px 14px;
+  border: 1px solid var(--amber-border);
+  border-radius: var(--radius);
+  background: var(--panel-3);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.5);
+  transform: translateX(-50%);
+}
+
+.permission-banner-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.permission-banner-detail {
+  margin: 0;
+  max-height: 120px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--text-strong);
+}
+
+.permission-banner-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
+}
+
+.permission-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin: 8px 0;
+  padding: 1px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+  background: var(--panel-3);
+}
+
 .prompt-request {
   display: flex;
   flex-direction: column;

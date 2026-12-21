@@ -421,11 +421,14 @@ pub fn run_spec_with_permissions(
             if let Some(model) = model.filter(|value| !value.trim().is_empty()) {
                 spec = spec.arg("--model").arg(model);
             }
-            spec = spec.arg("--silent").arg("--allow-all");
+            spec = spec.arg("--silent");
             if allow_all_permissions {
-                spec = spec.arg("--no-ask-user").arg("-p").arg(prompt);
+                spec = spec
+                    .arg("--allow-all")
+                    .arg("--no-ask-user")
+                    .arg("-p")
+                    .arg(prompt);
             } else {
-                // ACP keeps a machine-readable channel open for permission requests.
                 spec = spec.arg("--acp");
             }
             spec
@@ -596,6 +599,40 @@ pub fn workspace_access_dirs(workspace_root: &Path, worktree: &Path) -> Vec<Path
 /// spec then holds the arguments of a conversation, not of one prompt.
 pub fn asks_before_acting(provider_id: &str) -> bool {
     provider_id == "copilot-cli"
+}
+
+/// Rewrites the non-interactive `-p` arguments as ACP arguments for the runs
+/// placed under manual permissions: the prompt goes over the session instead
+/// of the command line, and pre-approval flags are dropped so the agent asks.
+pub fn acp_run_args(provider_id: &str, args: &[String]) -> CoreResult<(Vec<String>, String)> {
+    if !asks_before_acting(provider_id) {
+        return Err(CoreError::Cli(format!(
+            "provider {provider_id} does not talk over ACP"
+        )));
+    }
+    let mut prompt = None;
+    let mut converted = Vec::with_capacity(args.len());
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "-p" => {
+                prompt = args.get(index + 1).cloned();
+                index += 2;
+            }
+            "--acp" | "--no-ask-user" | "--allow-all" | "--allow-all-tools"
+            | "--allow-all-paths" | "--allow-all-urls" => {
+                index += 1;
+            }
+            _ => {
+                converted.push(args[index].clone());
+                index += 1;
+            }
+        }
+    }
+    let prompt =
+        prompt.ok_or_else(|| CoreError::Cli("the CLI run carries no prompt".to_string()))?;
+    converted.push("--acp".to_string());
+    Ok((converted, prompt))
 }
 
 /// Whether the CLI treats `--add-dir` as an allowlist, in which case the
@@ -944,21 +981,45 @@ mod tests {
         .expect("copilot");
         assert_eq!(
             manual.args,
-            vec![
-                "--output-format",
-                "json",
-                "--silent",
-                "--allow-all",
-                "--acp"
-            ]
+            vec!["--output-format", "json", "--silent", "--acp"]
         );
         assert!(!manual.args.contains(&"--no-ask-user".to_string()));
+        assert!(!manual.args.contains(&"--allow-all".to_string()));
         assert_eq!(manual.cwd, Some(PathBuf::from("/tmp")));
 
         // The other agents ignore the switch: they have no such conversation.
         let codex =
             run_spec_with_permissions("codex-cli", "fix it", None, None, false).expect("codex");
         assert_eq!(codex.args, vec!["exec", "--json", "fix it"]);
+    }
+
+    #[test]
+    fn rewrites_the_prompt_run_as_an_acp_conversation() {
+        let args = vec![
+            "-p".to_string(),
+            "fix it".to_string(),
+            "--output-format".to_string(),
+            "json".to_string(),
+            "--silent".to_string(),
+            "--allow-all".to_string(),
+            "--no-ask-user".to_string(),
+            "--model".to_string(),
+            "gpt-5.3-codex".to_string(),
+        ];
+        let (converted, prompt) = acp_run_args("copilot-cli", &args).expect("copilot");
+        assert_eq!(prompt, "fix it");
+        assert_eq!(
+            converted,
+            vec![
+                "--output-format",
+                "json",
+                "--silent",
+                "--model",
+                "gpt-5.3-codex",
+                "--acp"
+            ]
+        );
+        assert!(acp_run_args("codex-cli", &args).is_err());
     }
 
     #[test]

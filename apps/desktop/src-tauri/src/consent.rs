@@ -367,7 +367,43 @@ pub async fn ask(
     answer
 }
 
+fn run_approved(
+    app: &AppHandle,
+    state: &AppState,
+    tool: &str,
+    argument: Option<&str>,
+    description: &str,
+) -> CommandOutcome {
+    let root = state
+        .lock_workspace()
+        .map(|workspace| workspace.root.clone())
+        .unwrap_or_default();
+    if root.as_os_str().is_empty() {
+        return CommandOutcome {
+            tool: tool.to_string(),
+            approved: true,
+            exit_code: None,
+            output: "nenhum projeto está aberto".to_string(),
+        };
+    }
+    let _ = app.emit(
+        EVENT_TOAST,
+        json!({
+            "kind": "info",
+            "message": format!("Rodando: {description}"),
+        }),
+    );
+    let outcome = run(tool, argument, &root);
+    state.inner.bridge.publish(json!({
+        "type": "command_finished",
+        "tool": outcome.tool,
+        "exitCode": outcome.exit_code,
+    }));
+    outcome
+}
+
 /// One request, end to end: tell both surfaces, wait for the answer, run it.
+/// With `allowAllPermissions` on, the request is approved without waiting.
 pub async fn execute(
     app: &AppHandle,
     state: &AppState,
@@ -377,6 +413,36 @@ pub async fn execute(
     model: Option<String>,
     session_id: Option<String>,
 ) -> Result<CommandOutcome, String> {
+    if state.preferences().allow_all_permissions {
+        let description = match spec(&tool) {
+            Some(spec) => match command_line(&tool, argument.as_deref()) {
+                Some(line) => format!("{}\n({line})", spec.description),
+                None => {
+                    return Ok(CommandOutcome {
+                        tool,
+                        approved: false,
+                        exit_code: None,
+                        output: "pedido inválido".to_string(),
+                    })
+                }
+            },
+            None => {
+                return Ok(CommandOutcome {
+                    tool,
+                    approved: false,
+                    exit_code: None,
+                    output: "pedido inválido".to_string(),
+                })
+            }
+        };
+        return Ok(run_approved(
+            app,
+            state,
+            &tool,
+            argument.as_deref(),
+            &description,
+        ));
+    }
     let hub = &state.inner.bridge;
     let pending = request(hub, &tool, argument.clone(), provider_id, model, session_id)?;
     announce(app, hub, &pending);
@@ -395,34 +461,13 @@ pub async fn execute(
             exit_code: None,
             output: "o usuário não autorizou o comando".to_string(),
         }),
-        Some(true) => {
-            let root = state
-                .lock_workspace()
-                .map(|workspace| workspace.root.clone())
-                .unwrap_or_default();
-            if root.as_os_str().is_empty() {
-                return Ok(CommandOutcome {
-                    tool: pending.tool,
-                    approved: true,
-                    exit_code: None,
-                    output: "nenhum projeto está aberto".to_string(),
-                });
-            }
-            let _ = app.emit(
-                EVENT_TOAST,
-                json!({
-                    "kind": "info",
-                    "message": format!("Rodando: {}", pending.description),
-                }),
-            );
-            let outcome = run(&pending.tool, argument.as_deref(), &root);
-            state.inner.bridge.publish(json!({
-                "type": "command_finished",
-                "tool": outcome.tool,
-                "exitCode": outcome.exit_code,
-            }));
-            Ok(outcome)
-        }
+        Some(true) => Ok(run_approved(
+            app,
+            state,
+            &pending.tool,
+            argument.as_deref(),
+            &pending.description,
+        )),
     }
 }
 
@@ -432,9 +477,13 @@ pub async fn execute(
 /// worker thread, and a blocking wait there would starve the answer.
 pub fn approval(app: &AppHandle, state: &AppState, provider_id: &str) -> crate::acp::Approval {
     let app = app.clone();
+    let state = state.clone();
     let hub = state.inner.bridge.clone();
     let provider = provider_id.to_string();
     Arc::new(move |description: &str| {
+        if state.preferences().allow_all_permissions {
+            return true;
+        }
         let (app, hub, provider) = (app.clone(), hub.clone(), provider.clone());
         let description = description.to_string();
         tauri::async_runtime::block_on(ask(

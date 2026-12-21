@@ -138,17 +138,34 @@ describe('SettingsDrawer agent permissions', () => {
 
   it('starts with the AI allowed to act, so nothing stalls waiting for an answer', async () => {
     await act(async () => root.render(<SettingsDrawer {...props()} tab="computer" />));
-    const toggle = container.querySelector('.context-switch input') as HTMLInputElement | null;
-    expect(toggle).not.toBeNull();
-    expect(toggle?.checked).toBe(true);
-    expect(container.textContent).toContain('liberado: a IA age sem pedir');
+    const buttons = Array.from(container.querySelectorAll('.permission-mode .mode-option'));
+    expect(buttons).toHaveLength(2);
+    expect(buttons[0]?.getAttribute('aria-pressed')).toBe('true');
+    expect(buttons[1]?.getAttribute('aria-pressed')).toBe('false');
+    expect(loadApp).toHaveBeenCalled();
+    expect(container.textContent).toContain('Allow All: a IA age sem pedir');
   });
 
   it('hands every request to the user once the switch is off', async () => {
     await act(async () => root.render(<SettingsDrawer {...props()} tab="computer" />));
-    const toggle = container.querySelector('.context-switch input') as HTMLInputElement;
-    await act(async () => toggle.click());
+    const manual = container.querySelectorAll(
+      '.permission-mode .mode-option',
+    )[1] as HTMLButtonElement;
+    await act(async () => manual.click());
     expect(saveApp).toHaveBeenCalledWith(expect.objectContaining({ allowAllPermissions: false }));
-    expect(container.textContent).toContain('você autoriza cada pedido');
+    expect(container.textContent).toContain('Manual Permissions: você autoriza cada pedido');
+  });
+
+  it('loads the saved manual mode when the advanced tab opens', async () => {
+    loadApp.mockResolvedValueOnce({
+      learnPreferences: true,
+      commitCoAuthors: true,
+      allowAllPermissions: false,
+    });
+    await act(async () => root.render(<SettingsDrawer {...props()} tab="computer" />));
+    const buttons = container.querySelectorAll('.permission-mode .mode-option');
+    expect(buttons[0]?.getAttribute('aria-pressed')).toBe('false');
+    expect(buttons[1]?.getAttribute('aria-pressed')).toBe('true');
+    expect(container.textContent).toContain('Manual Permissions: você autoriza cada pedido');
   });
 });

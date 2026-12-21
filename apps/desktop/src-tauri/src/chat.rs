@@ -243,15 +243,30 @@ pub async fn run_cli_agent(
     // a file this side owns; the front end only receives the parsed numbers. ACP
     // refuses to run next to that flag and answers with the counters instead, and the
     // session writes those into the same file: one reader serves both modes.
-    let talks_to_us = vektoris_core::cli::asks_before_acting(&provider_id);
+    let allow_all_permissions = state.preferences().allow_all_permissions;
+    let talks_to_us =
+        !allow_all_permissions && vektoris_core::cli::asks_before_acting(&provider_id);
     let counters_path = (usage_file.unwrap_or(false) && provider_id == "copilot-cli")
         .then(vektoris_core::cli::copilot_usage_path);
     let flag_path = counters_path.clone().filter(|_| !talks_to_us);
     let usage_sink = counters_path.clone().filter(|_| talks_to_us);
     let mut spec = CliSpec::new(provider_id.clone(), command);
-    for arg in args {
-        spec = spec.arg(arg);
-    }
+    let prompt = if talks_to_us {
+        let (acp_args, prompt) = vektoris_core::cli::acp_run_args(&provider_id, &args)
+            .map_err(|error| error.to_string())?;
+        for arg in acp_args {
+            spec = spec.arg(arg);
+        }
+        prompt
+    } else {
+        for arg in args {
+            spec = spec.arg(arg);
+        }
+        match spec.args.last() {
+            Some(prompt) => prompt.clone(),
+            None => return Err("the CLI run carries no prompt".to_string()),
+        }
+    };
     if let Some(path) = flag_path.as_ref() {
         spec = spec
             .arg("--usage-output-file")
@@ -284,11 +299,6 @@ pub async fn run_cli_agent(
     let approval = crate::consent::approval(&app, &state, &provider);
     // Both channels read the prompt from the arguments: `-p` takes it as a value,
     // ACP sends it as the first message of the session.
-    let prompt = match spec.args.last() {
-        Some(prompt) => prompt.clone(),
-        None => return Err("the CLI run carries no prompt".to_string()),
-    };
-    let talks_to_us = vektoris_core::cli::asks_before_acting(&provider);
     let joined = tauri::async_runtime::spawn_blocking(move || {
         if talks_to_us {
             run_acp_session(&spec, &prompt, approval, run_cancelled, usage_sink)

@@ -131,6 +131,7 @@ pub fn run() {
             commands::save_app_preferences,
             commands::read_project_context,
             commands::command_tools,
+            commands::pending_commands,
             commands::execute_command,
             commands::resolve_pending_command,
             commands::mcp_servers,

@@ -1262,6 +1262,12 @@ pub fn save_app_preferences(
     serde_json::to_value(saved).map_err(|error| error.to_string())
 }
 
+/// Requests still waiting for an answer, so a reloaded window shows them too.
+#[tauri::command(rename_all = "camelCase")]
+pub fn pending_commands(state: State<'_, AppState>) -> Vec<crate::consent::PendingCommand> {
+    crate::consent::pending(&state.inner.bridge)
+}
+
 /// The tools the AI may ask to run on this machine, and what each one executes.
 #[tauri::command(rename_all = "camelCase")]
 pub fn command_tools() -> Vec<serde_json::Value> {

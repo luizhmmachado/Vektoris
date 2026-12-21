@@ -447,6 +447,22 @@ export function App() {
       () => undefined,
     );
 
+    void api
+      .pendingCommands()
+      .then((pending) => {
+        if (!active) return;
+        const first = [...pending].sort((left, right) =>
+          left.requestedAt.localeCompare(right.requestedAt),
+        )[0];
+        if (!first) return;
+        setCommandRequest({
+          id: first.id,
+          tool: first.tool,
+          description: first.description,
+        });
+      })
+      .catch(() => undefined);
+
     register(
       onCliHandoff((handoff) => {
         setCenterView('chat');
@@ -1286,6 +1302,35 @@ export function App() {
           onClose={() => setCommitOpen(false)}
           onCommitted={handleCommitted}
         />
+      ) : null}
+      {commandRequest && !(view === 'review' && hasWorkspace && centerView !== 'chat') ? (
+        <div
+          className="permission-banner"
+          role="alertdialog"
+          aria-modal="true"
+          aria-label="Permissão da IA"
+        >
+          <div className="permission-banner-copy">
+            <span className="mono eyebrow">A IA PEDIU PERMISSÃO</span>
+            <pre className="mono permission-banner-detail">{commandRequest.description}</pre>
+          </div>
+          <div className="permission-banner-actions">
+            <button
+              type="button"
+              className="mini-button is-danger"
+              onClick={() => answerRequest(commandRequest, false)}
+            >
+              Recusar
+            </button>
+            <button
+              type="button"
+              className="mini-button"
+              onClick={() => answerRequest(commandRequest, true)}
+            >
+              Autorizar
+            </button>
+          </div>
+        </div>
       ) : null}
       {toast ? <div className={`toast toast-${toast.kind} mono`}>{toast.message}</div> : null}
     </div>

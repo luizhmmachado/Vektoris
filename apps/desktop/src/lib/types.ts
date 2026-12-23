@@ -424,7 +424,6 @@ export interface PendingCommand {
 /** What the command printed, or why nothing ran. */
 export interface CommandOutcome {
   tool: string;
-  approved: boolean;
   exitCode?: number | null;
   output: string;
 }

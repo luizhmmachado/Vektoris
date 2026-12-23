@@ -551,6 +551,56 @@ describe('runAgentTask', () => {
       server.server.close();
     }
   });
+  it('never offers run_command as a command id inside the wrapper', async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const server = await serve((_call, body) => {
+      bodies.push(body);
+      return {
+        status: 200,
+        body: {
+          model: 'test-model',
+          choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+        },
+      };
+    });
+    api.appendChatMessage.mockImplementation(async (input: Record<string, unknown>) => ({
+      id: randomUUID(),
+      seq: 1,
+      content: null,
+      toolCalls: null,
+      toolCallId: null,
+      providerId: null,
+      model: null,
+      createdAt: new Date().toISOString(),
+      ...input,
+    }));
+    try {
+      await runAgentTask(payload([provider('a', server.baseUrl)]), {
+        sessionId: 'session_1',
+        prompt: 'status',
+        history: [userMessage('status')],
+        commandTools: [
+          { id: 'run_command', description: 'wrapper', commandLine: null },
+          { id: 'git_status', description: 'status', commandLine: 'git status' },
+        ],
+      });
+      const tools = bodies[0]?.tools as
+        | Array<{
+            function?: {
+              name?: string;
+              parameters?: { properties?: { tool?: { description?: string } } };
+            };
+          }>
+        | undefined;
+      const wrapper = tools?.find((entry) => entry.function?.name === 'run_command');
+      const description = wrapper?.function?.parameters?.properties?.tool?.description ?? '';
+      expect(description).toContain('git_status');
+      expect(description).not.toContain('run_command');
+    } finally {
+      server.server.close();
+    }
+  });
+
   it('reports the tokens Copilot writes to its usage file', async () => {
     const cliProvider = {
       ...provider('copilot-cli', ''),

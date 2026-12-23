@@ -39,8 +39,6 @@ pub struct PendingCommand {
 #[serde(rename_all = "camelCase")]
 pub struct CommandOutcome {
     pub tool: String,
-    /// False when the user refused: the AI then has to work without it.
-    pub approved: bool,
     pub exit_code: Option<i32>,
     pub output: String,
 }
@@ -53,10 +51,6 @@ pub struct ToolSpec {
 }
 
 pub const TOOLS: &[ToolSpec] = &[
-    ToolSpec {
-        id: "run_command",
-        description: "um comando da lista fechada (git status, testes, typecheck), só com a autorização do usuário",
-    },
     ToolSpec {
         id: "git_status",
         description: "git status --short --branch no projeto aberto",
@@ -147,6 +141,36 @@ pub fn command_line(tool: &str, argument: Option<&str>) -> Option<String> {
     program_for(tool, argument).map(|(_, _, line)| line)
 }
 
+fn request_description(tool: &str, argument: Option<&str>) -> Result<String, String> {
+    // The agent brings its own request: there is no command line to check,
+    // because what it will run is the tool it describes.
+    if tool == AGENT_PERMISSION {
+        let argument = argument
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let argument = argument.ok_or_else(|| format!("argumento inválido para {tool}"))?;
+        return Ok(format!("{}\n({argument})", AGENT_PERMISSION_DESCRIPTION));
+    }
+    let line = match program_for(tool, argument) {
+        Some((_, _, line)) => line,
+        None if spec(tool).is_some() => return Err(format!("argumento inválido para {tool}")),
+        None => {
+            let available = TOOLS
+                .iter()
+                .map(|entry| entry.id)
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!(
+                "ferramenta desconhecida: {tool}. Use uma destas: {available}"
+            ));
+        }
+    };
+    Ok(match spec(tool) {
+        Some(spec) => format!("{}\n({line})", spec.description),
+        None => line,
+    })
+}
+
 pub fn request(
     hub: &BridgeHub,
     tool: &str,
@@ -155,26 +179,7 @@ pub fn request(
     model: Option<String>,
     session_id: Option<String>,
 ) -> Result<PendingCommand, String> {
-    // The agent brings its own request: there is no command line to check,
-    // because what it will run is the tool it describes.
-    let description = if tool == AGENT_PERMISSION {
-        let argument = argument
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
-        let argument = argument.ok_or_else(|| format!("argumento inválido para {tool}"))?;
-        format!("{}\n({argument})", AGENT_PERMISSION_DESCRIPTION)
-    } else {
-        let line = match program_for(tool, argument.as_deref()) {
-            Some((_, _, line)) => line,
-            None if spec(tool).is_some() => return Err(format!("argumento inválido para {tool}")),
-            None => return Err(format!("ferramenta desconhecida: {tool}")),
-        };
-        match spec(tool) {
-            Some(spec) => format!("{}\n({line})", spec.description),
-            None => line,
-        }
-    };
+    let description = request_description(tool, argument.as_deref())?;
     let pending = PendingCommand {
         id: format!("cmd_{}", uuid::Uuid::new_v4()),
         tool: tool.to_string(),
@@ -250,14 +255,13 @@ fn tail(output: &str) -> String {
 /// Runs one accepted command in the open project with a timeout, capturing
 /// output. A failing exit code is reported, not raised: "the tests failed" is
 /// exactly what the AI asked to know.
-pub fn run(tool: &str, argument: Option<&str>, root: &std::path::Path) -> CommandOutcome {
+pub fn run(
+    tool: &str,
+    argument: Option<&str>,
+    root: &std::path::Path,
+) -> Result<CommandOutcome, String> {
     let Some((program, arguments, _)) = program_for(tool, argument) else {
-        return CommandOutcome {
-            tool: tool.to_string(),
-            approved: false,
-            exit_code: None,
-            output: "pedido inválido".to_string(),
-        };
+        return Err(format!("pedido inválido para {tool}"));
     };
     let spawned = Command::new(&program)
         .args(&arguments)
@@ -269,12 +273,11 @@ pub fn run(tool: &str, argument: Option<&str>, root: &std::path::Path) -> Comman
     let mut child = match spawned {
         Ok(child) => child,
         Err(error) => {
-            return CommandOutcome {
+            return Ok(CommandOutcome {
                 tool: tool.to_string(),
-                approved: true,
                 exit_code: None,
                 output: format!("não foi possível executar {program}: {error}"),
-            };
+            });
         }
     };
     let deadline = Instant::now() + TIMEOUT;
@@ -293,12 +296,11 @@ pub fn run(tool: &str, argument: Option<&str>, root: &std::path::Path) -> Comman
                         output.push_str(&errors);
                     }
                 }
-                return CommandOutcome {
+                return Ok(CommandOutcome {
                     tool: tool.to_string(),
-                    approved: true,
                     exit_code: status.code(),
                     output: tail(output.trim()),
-                };
+                });
             }
             Ok(None) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(150));
@@ -306,20 +308,18 @@ pub fn run(tool: &str, argument: Option<&str>, root: &std::path::Path) -> Comman
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return CommandOutcome {
+                return Ok(CommandOutcome {
                     tool: tool.to_string(),
-                    approved: true,
                     exit_code: None,
                     output: format!("passou de {} s e foi interrompido", TIMEOUT.as_secs()),
-                };
+                });
             }
             Err(error) => {
-                return CommandOutcome {
+                return Ok(CommandOutcome {
                     tool: tool.to_string(),
-                    approved: true,
                     exit_code: None,
                     output: error.to_string(),
-                };
+                });
             }
         }
     }
@@ -373,18 +373,13 @@ fn run_approved(
     tool: &str,
     argument: Option<&str>,
     description: &str,
-) -> CommandOutcome {
+) -> Result<CommandOutcome, String> {
     let root = state
         .lock_workspace()
         .map(|workspace| workspace.root.clone())
         .unwrap_or_default();
     if root.as_os_str().is_empty() {
-        return CommandOutcome {
-            tool: tool.to_string(),
-            approved: true,
-            exit_code: None,
-            output: "nenhum projeto está aberto".to_string(),
-        };
+        return Err("nenhum projeto está aberto".to_string());
     }
     let _ = app.emit(
         EVENT_TOAST,
@@ -393,13 +388,13 @@ fn run_approved(
             "message": format!("Rodando: {description}"),
         }),
     );
-    let outcome = run(tool, argument, &root);
+    let outcome = run(tool, argument, &root)?;
     state.inner.bridge.publish(json!({
         "type": "command_finished",
         "tool": outcome.tool,
         "exitCode": outcome.exit_code,
     }));
-    outcome
+    Ok(outcome)
 }
 
 /// One request, end to end: tell both surfaces, wait for the answer, run it.
@@ -414,34 +409,8 @@ pub async fn execute(
     session_id: Option<String>,
 ) -> Result<CommandOutcome, String> {
     if state.preferences().allow_all_permissions {
-        let description = match spec(&tool) {
-            Some(spec) => match command_line(&tool, argument.as_deref()) {
-                Some(line) => format!("{}\n({line})", spec.description),
-                None => {
-                    return Ok(CommandOutcome {
-                        tool,
-                        approved: false,
-                        exit_code: None,
-                        output: "pedido inválido".to_string(),
-                    })
-                }
-            },
-            None => {
-                return Ok(CommandOutcome {
-                    tool,
-                    approved: false,
-                    exit_code: None,
-                    output: "pedido inválido".to_string(),
-                })
-            }
-        };
-        return Ok(run_approved(
-            app,
-            state,
-            &tool,
-            argument.as_deref(),
-            &description,
-        ));
+        let description = request_description(&tool, argument.as_deref())?;
+        return run_approved(app, state, &tool, argument.as_deref(), &description);
     }
     let hub = &state.inner.bridge;
     let pending = request(hub, &tool, argument.clone(), provider_id, model, session_id)?;
@@ -449,25 +418,18 @@ pub async fn execute(
     let answer = wait_for_answer(hub, &pending.id).await;
     hub.publish(pending_event(hub));
     match answer {
-        None => Ok(CommandOutcome {
-            tool: pending.tool,
-            approved: false,
-            exit_code: None,
-            output: "ninguém autorizou a tempo, então o comando não rodou".to_string(),
-        }),
-        Some(false) => Ok(CommandOutcome {
-            tool: pending.tool,
-            approved: false,
-            exit_code: None,
-            output: "o usuário não autorizou o comando".to_string(),
-        }),
-        Some(true) => Ok(run_approved(
+        None => Err(format!(
+            "ninguém autorizou {} a tempo, então o comando não rodou",
+            pending.tool
+        )),
+        Some(false) => Err(format!("o usuário não autorizou o comando {}", pending.tool)),
+        Some(true) => run_approved(
             app,
             state,
             &pending.tool,
             argument.as_deref(),
             &pending.description,
-        )),
+        ),
     }
 }
 
@@ -569,9 +531,24 @@ mod tests {
 
     #[test]
     fn missing_program_is_reported_not_panicking() {
-        let outcome = run("git_status", None, &std::env::temp_dir());
+        let outcome = run("git_status", None, &std::env::temp_dir())
+            .expect("git_status is a known command");
         // Either git ran elsewhere or it is absent: both are answers, not crashes.
-        assert!(outcome.approved);
         assert!(!outcome.output.is_empty());
+    }
+
+    #[test]
+    fn invalid_requests_are_errors_not_denied_approvals() {
+        let hub = BridgeHub::new();
+        // `run_command` is the wrapper the model calls, never a command id.
+        assert!(command_line("run_command", None).is_none());
+        let error = request(&hub, "run_command", None, None, None, None)
+            .err()
+            .expect("the wrapper is not a runnable tool");
+        assert!(error.contains("ferramenta desconhecida"));
+        assert!(error.contains("git_status"));
+        assert!(run("run_command", None, &std::env::temp_dir()).is_err());
+        // The unknown request must not have been left waiting for an answer.
+        assert!(pending(&hub).is_empty());
     }
 }

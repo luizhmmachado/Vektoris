@@ -565,6 +565,9 @@ async function executeAgentTask(
     const converted = protocolMessage(message);
     return converted === null ? [] : [converted];
   });
+  // `run_command` is the wrapper offered below, not a command id: listing it as
+  // one made the model call the wrapper with itself and get an invalid request.
+  const commandTools = (options.commandTools ?? []).filter((tool) => tool.id !== 'run_command');
   const messages: ChatMessage[] = [
     {
       role: 'system',
@@ -574,7 +577,7 @@ async function executeAgentTask(
         'If you have workspace tools, inspect real files before proposing changes and call propose_file_edit with a complete unified diff. Never claim an edit was applied.',
         'If you are a CLI coding agent running in the disposable shadow worktree, use your own tools to edit files directly; Vektoris captures your diff for review.',
         // Commands run on the person's own machine, so the rules are theirs to set.
-        ...(options.commandTools?.length
+        ...(commandTools.length
           ? [
               'You may ask to run one command at a time with run_command. The user is asked first and the request fails when it is refused or nobody answers: never ask again in the same turn, and keep working from the files alone.',
               ...(options.mcpTools?.length
@@ -585,8 +588,7 @@ async function executeAgentTask(
                       .join('\n'),
                   ]
                 : []),
-              `Available commands:\n${options.commandTools
-                .filter((tool) => tool.id !== 'run_command')
+              `Available commands:\n${commandTools
                 .map((tool) => `- ${tool.id}: ${tool.description}`)
                 .join('\n')}`,
             ]
@@ -678,7 +680,7 @@ async function executeAgentTask(
   });
 
   // Only offered when this computer has a closed list of commands to run.
-  const requestTools = options.commandTools?.length
+  const requestTools = commandTools.length
     ? [
         ...tools,
         {
@@ -691,7 +693,7 @@ async function executeAgentTask(
             properties: {
               tool: {
                 type: 'string',
-                description: `One of: ${options.commandTools.map((tool) => tool.id).join(', ')}.`,
+                description: `One of: ${commandTools.map((tool) => tool.id).join(', ')}.`,
               },
               argument: {
                 type: 'string',

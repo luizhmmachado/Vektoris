@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { AppRail } from './components/AppRail';
-import { ChatPanel } from './components/ChatPanel';
+import { ChatPanel, type ChatRunStatus } from './components/ChatPanel';
 import { CommandBar } from './components/CommandBar';
 import { CommitDialog } from './components/CommitDialog';
 import { ProjectsScreen } from './components/ProjectsScreen';
@@ -183,6 +183,11 @@ export function App() {
     [payload, usage, transcripts],
   );
   const [streaming, setStreaming] = useState<{ text: string; providerId: string } | null>(null);
+  // Outcome of the last prompt, kept in the conversation so the user sees
+  // whether the request completed or failed after the transient toast is gone.
+  const [chatStatus, setChatStatus] = useState<
+    (ChatRunStatus & { sessionId: string | null }) | null
+  >(null);
   // The review screen is the default surface (Figma frame); the conversation opens
   // on demand and closes back into review.
   const [centerView, setCenterView] = useState<'chat' | 'review'>('review');
@@ -757,11 +762,13 @@ export function App() {
 
   const handleSelectSession = useCallback((sessionId: string) => {
     setActiveSessionId(sessionId);
+    setChatStatus(null);
     setCenterView('chat');
   }, []);
 
   const handleNewSession = useCallback(() => {
     if (!payload) return;
+    setChatStatus(null);
     void api
       .createChatSession(payload.workspace.root ?? '')
       .then((detail) => {
@@ -810,6 +817,7 @@ export function App() {
     // serialised by the queue below so a queued question is never lost.
     setCenterView('chat');
     setBusy(true);
+    setChatStatus(null);
     setStreaming({ text: '', providerId: '' });
     const controller = new AbortController();
     abortRef.current = controller;
@@ -900,12 +908,18 @@ export function App() {
         });
       const result = await runWithQueue(runOnce);
       setWaiting(null);
+      const successMessage =
+        result.waitedMs > 0
+          ? `Respondido por ${result.agentLabel} depois de esperar ${Math.round(result.waitedMs / 1000)} s`
+          : `Respondido por ${result.agentLabel}`;
+      setChatStatus({
+        sessionId,
+        kind: 'success',
+        message: `Requisição concluída · ${successMessage}`,
+      });
       setToast({
         kind: 'success',
-        message:
-          result.waitedMs > 0
-            ? `Respondido por ${result.agentLabel} depois de esperar ${Math.round(result.waitedMs / 1000)} s`
-            : `Respondido por ${result.agentLabel}`,
+        message: successMessage,
       });
       await loadSession(sessionId).catch(() => undefined);
     } catch (cause) {
@@ -914,13 +928,19 @@ export function App() {
       }
       const aborted =
         controller.signal.aborted || (cause instanceof Error && cause.name === 'AbortError');
+      const message = aborted
+        ? 'Resposta cancelada.'
+        : cause instanceof Error
+          ? cause.message
+          : String(cause);
       setToast({
         kind: aborted ? 'info' : 'error',
-        message: aborted
-          ? 'Resposta cancelada.'
-          : cause instanceof Error
-            ? cause.message
-            : String(cause),
+        message,
+      });
+      setChatStatus({
+        sessionId: target?.id ?? activeSessionId,
+        kind: aborted ? 'info' : 'error',
+        message: aborted ? 'Requisição cancelada.' : `Falha na requisição: ${message}`,
       });
     } finally {
       if (abortRef.current === controller) abortRef.current = null;
@@ -1275,6 +1295,11 @@ export function App() {
               providers={payload.providers}
               streaming={streaming}
               busy={Boolean(streaming)}
+              status={
+                chatStatus && chatStatus.sessionId === activeSessionId
+                  ? { kind: chatStatus.kind, message: chatStatus.message }
+                  : null
+              }
               hasWorkspace={Boolean(payload.workspace.root)}
               onSelectSession={handleSelectSession}
               onNewSession={handleNewSession}

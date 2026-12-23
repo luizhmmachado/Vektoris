@@ -7,6 +7,11 @@ import type {
 } from '../lib/types';
 import { Markdown } from './Markdown';
 
+export interface ChatRunStatus {
+  kind: 'success' | 'error' | 'info';
+  message: string;
+}
+
 interface ChatPanelProps {
   sessions: ChatSessionSummary[];
   activeSessionId: string | null;
@@ -14,6 +19,7 @@ interface ChatPanelProps {
   providers: ProviderPreset[];
   streaming: { text: string; providerId: string } | null;
   busy: boolean;
+  status?: ChatRunStatus | null;
   hasWorkspace: boolean;
   onSelectSession: (sessionId: string) => void;
   onNewSession: () => void;
@@ -81,6 +87,7 @@ export function ChatPanel({
   providers,
   streaming,
   busy,
+  status,
   hasWorkspace,
   onSelectSession,
   onNewSession,
@@ -240,6 +247,15 @@ export function ChatPanel({
           <div className="chat-typing mono">
             <span className="chat-caret" aria-hidden="true" />
             <span>roteando para o próximo provedor disponível</span>
+          </div>
+        ) : null}
+        {status ? (
+          <div
+            className={`chat-run-status is-${status.kind} mono`}
+            role="status"
+            aria-live="polite"
+          >
+            {status.message}
           </div>
         ) : null}
         <div ref={endRef} />

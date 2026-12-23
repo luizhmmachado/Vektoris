@@ -115,6 +115,52 @@ describe('ChatPanel', () => {
     expect(markup).toContain('parcial');
   });
 
+  it('shows the request outcome after the provider stops streaming', () => {
+    const failed = renderToStaticMarkup(
+      <ChatPanel
+        sessions={[session]}
+        activeSessionId="s1"
+        session={session}
+        providers={[]}
+        streaming={null}
+        busy={false}
+        status={{ kind: 'error', message: 'Falha na requisição: limite de uso atingido' }}
+        hasWorkspace
+        onSelectSession={vi.fn()}
+        onNewSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onOpenSettings={vi.fn()}
+        onSuggestion={vi.fn()}
+        onSendMessage={vi.fn()}
+        onAbort={vi.fn()}
+      />,
+    );
+    expect(failed).toContain('Falha na requisição: limite de uso atingido');
+    expect(failed).toContain('is-error');
+
+    const succeeded = renderToStaticMarkup(
+      <ChatPanel
+        sessions={[session]}
+        activeSessionId="s1"
+        session={session}
+        providers={[]}
+        streaming={null}
+        busy={false}
+        status={{ kind: 'success', message: 'Requisição concluída · Respondido por groq' }}
+        hasWorkspace
+        onSelectSession={vi.fn()}
+        onNewSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onOpenSettings={vi.fn()}
+        onSuggestion={vi.fn()}
+        onSendMessage={vi.fn()}
+        onAbort={vi.fn()}
+      />,
+    );
+    expect(succeeded).toContain('Requisição concluída');
+    expect(succeeded).toContain('is-success');
+  });
+
   // The conversation window must be sendable from inside: without a composer
   // the only way to reply was to close it and resend from the review screen.
   it('renders a composer for the next message', () => {

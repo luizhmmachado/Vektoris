@@ -2764,6 +2764,33 @@ h5.md-heading {
   color: var(--dim);
 }
 
+.chat-run-status {
+  align-self: stretch;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  font-size: 10px;
+  line-height: 15px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chat-run-status.is-success {
+  border-color: rgba(129, 212, 150, 0.4);
+  color: var(--add-text);
+}
+
+.chat-run-status.is-error {
+  border-color: rgba(233, 120, 115, 0.45);
+  color: var(--del-text);
+}
+
+.chat-run-status.is-info {
+  border-color: rgba(210, 153, 34, 0.35);
+  color: var(--amber-soft);
+}
+
 .chat-composer {
   display: flex;
   align-items: flex-end;
